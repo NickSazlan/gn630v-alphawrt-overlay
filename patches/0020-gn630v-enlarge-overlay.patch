@@ -1,0 +1,36 @@
+diff --git a/target/linux/airoha/dts/en7523-skyworth_gn630v.dts b/target/linux/airoha/dts/en7523-skyworth_gn630v.dts
+index 1fcdf44253c..5acfa33ae26 100644
+--- a/target/linux/airoha/dts/en7523-skyworth_gn630v.dts
++++ b/target/linux/airoha/dts/en7523-skyworth_gn630v.dts
+@@ -209,6 +209,14 @@
+ 				reg = <0x026c0000 0x01000000>;
+ 			};
+ 
++			/* 112 MiB of verified-blank flash, after every vendor partition.
++			 * Used in place of the 10 MiB per-bank data partition so the
++			 * overlay is not cramped: see patches/0020. */
++			partition@6dc0000 {
++				label = "alphawrt_extra";
++				reg = <0x06dc0000 0x07000000>;
++			};
++
+ 			partition@36c0000 {
+ 				label = "alphawrt_data_b";
+ 				reg = <0x036c0000 0x00a00000>;
+diff --git a/target/linux/airoha/en7523/base-files/lib/upgrade/alphawrt.sh b/target/linux/airoha/en7523/base-files/lib/upgrade/alphawrt.sh
+index fcfa7e98199..a4272a1cefc 100644
+--- a/target/linux/airoha/en7523/base-files/lib/upgrade/alphawrt.sh
++++ b/target/linux/airoha/en7523/base-files/lib/upgrade/alphawrt.sh
+@@ -25,10 +25,10 @@ alphawrt_part() {
+ 	case "$1:$2" in
+ 	a:kernel) echo kernel ;;
+ 	a:rootfs) echo alphawrt_rootfs ;;
+-	a:data) echo alphawrt_data ;;
++	a:data) echo alphawrt_extra ;;
+ 	b:kernel) echo kernel_b ;;
+ 	b:rootfs) echo alphawrt_rootfs_b ;;
+-	b:data) echo alphawrt_data_b ;;
++	b:data) echo alphawrt_extra ;;
+ 	*) return 1 ;;
+ 	esac
+ }
