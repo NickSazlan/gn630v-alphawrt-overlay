@@ -82,6 +82,24 @@ def test_release_workflow_exists():
     assert "sha256sum -c SHA256SUMS" in workflow
 
 
+def test_usb_patch_and_kmods():
+    patch = read("patches/0021-gn630v-enable-usb.patch")
+    assert "&usb0 {" in patch
+    assert 'status = "okay";' in patch
+    cfg = read("config/gn630v.config")
+    for pkg in (
+        "kmod-usb-storage",
+        "kmod-usb-storage-uas",
+        "kmod-fs-exfat",
+        "kmod-fs-vfat",
+        "kmod-fs-ntfs3",
+        "kmod-nls-cp437",
+        "kmod-nls-iso8859-1",
+        "kmod-nls-utf8",
+    ):
+        assert f"CONFIG_PACKAGE_{pkg}=y" in cfg
+
+
 def test_fork_docs_exist():
     notes = read("FORK-NOTES.md")
     assert "0020-gn630v-enlarge-overlay.patch" in notes

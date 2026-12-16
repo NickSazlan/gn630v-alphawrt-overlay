@@ -1,0 +1,29 @@
+From 9a7b2c1d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b Mon Sep 17 00:00:00 2001
+From: NickSazlan <nicksazlan@gmail.com>
+Date: Wed, 16 Dec 2026 23:50:00 +0800
+Subject: [PATCH] gn630v: enable the USB port
+
+The EN7523 SoC DTS defines usb0 (mediatek,mtk-xhci) as disabled. Enable
+it on the GN630V board so the USB-A port can host storage devices.
+
+---
+ target/linux/airoha/dts/en7523-skyworth_gn630v.dts | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/target/linux/airoha/dts/en7523-skyworth_gn630v.dts b/target/linux/airoha/dts/en7523-skyworth_gn630v.dts
+--- a/target/linux/airoha/dts/en7523-skyworth_gn630v.dts
++++ b/target/linux/airoha/dts/en7523-skyworth_gn630v.dts
+@@ -431,7 +431,11 @@
+ &npu {
+ 	status = "okay";
+ 
+ 	firmware-names = "rv32", "data";
+ 	firmware-name = "airoha/en7523_kite_npu_rv32.bin",
+ 			"airoha/en7523_kite_npu_data.bin";
+ };
++
++&usb0 {
++	status = "okay";
++};
+-- 
+2.56.0

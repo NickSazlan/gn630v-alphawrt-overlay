@@ -58,3 +58,7 @@ rebooting. Use normal `sysupgrade` config backup or the `keep.d` rules for upgra
       the manually patched live UI files, not yet with the fork-packaged source).
 - [ ] `alphawrt-bootbank stock && reboot` rollback on the lab unit (bank a label already
       verified; actual boot not exercised to avoid losing lab access).
+- [ ] USB patch 0021 + storage/fs kmods: build with `tools/budget.py` passing, flash lab,
+      plug USB SSD, verify `usb0` probes (dmesg), `/dev/sda*` appears and exFAT/VFAT/NTFS3/ext4
+      mount works. Current live router image: `usb0` status is `disabled`, `/sys/bus/usb/devices`
+      empty, no USB block device; USB is not supported in the currently flashed 0.6.0 build.

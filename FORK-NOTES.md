@@ -9,6 +9,7 @@ sent upstream. Read [docs/RECOVERY.md](docs/RECOVERY.md) before flashing anythin
 | Change | Where |
 |---|---|
 | 112 MiB overlay partition (`alphawrt_extra` at `0x06dc0000`) shared by both banks | `patches/0020-gn630v-enlarge-overlay.patch` (authoring helper: `build/prepare.sh`) |
+| USB-A port enabled (`&usb0` status okay; xHCI/PHY already in kernel) + USB storage (usb-storage/UAS) and exFAT/VFAT/NTFS3 filesystem kmods | `patches/0021-gn630v-enable-usb.patch`, `config/gn630v.config` |
 | Fibre UI fix: read PON status from `xpon.agent` (`ploam`, `hw_status`, `telemetry`, `status`, `omci_status`) instead of the removed `omci.agent` | `package/alphawrt-ui/root/www/alphawrt/{lib/rpc.js,pages/{home,fibre,setup}.js}`, `package/luci-app-alphawrt/htdocs/luci-static/resources/view/{alphawrt/fibre.js,status/include/15_pon.js}`, ACLs in both packages |
 | Pi-hole gravity database on flash (`/etc/pihole/gravity.db`) instead of a RAM copy | `package/alphawrt-pihole/root/usr/local/bin/pihole` |
 | Persistence across sysupgrade for homelab extras and data | `package/alphawrt-pihole/root/lib/upgrade/keep.d/gn630v-homelab` |
@@ -61,6 +62,16 @@ alphawrt-bootbank               # bank a still stock 7.3.267.700_v087, bank b Al
 
 Tag a release with `git tag v0.6.0-nick.1 && git push origin v0.6.0-nick.1`; the build workflow
 rebuilds, verifies `SHA256SUMS`, and publishes the release artifacts.
+
+## USB port
+
+OpenWrt's kernel config already builds `CONFIG_USB_XHCI_HCD`, `CONFIG_USB_XHCI_MTK` and
+`CONFIG_PHY_AIROHA_USB`, and the SoC DTS has `usb0: usb@1fab0000` (`mediatek,mtk-xhci`) plus
+`usb0_phy` (`airoha,an7581-usb-phy`). The node was simply left `status = "disabled"`; patch 0021
+sets it to `okay`, and the config adds `kmod-usb-storage`, `kmod-usb-storage-uas`,
+`kmod-fs-exfat`, `kmod-fs-vfat`, `kmod-fs-ntfs3` and the NLS modules. ext4 is already built in.
+After flashing, the SSD should appear as `/dev/sda*`; mount manually (e.g.
+`mount -t exfat /dev/sda1 /mnt`) or add an fstab entry once the filesystem is known.
 
 ## Rollback
 
