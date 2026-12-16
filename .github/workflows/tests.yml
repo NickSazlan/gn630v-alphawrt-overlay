@@ -21,3 +21,4 @@ jobs:
         with: { node-version: '22' }
       - run: pip install pytest
       - run: pytest -v
+      - run: python tools/budget.py --selftest

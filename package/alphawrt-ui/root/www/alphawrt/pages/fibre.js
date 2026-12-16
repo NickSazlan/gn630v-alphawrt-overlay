@@ -6,7 +6,7 @@
  * alphawrt/fibre.js.
  */
 import { h, icon, alert, rows, card, fmtTime, portName } from '../lib/ui.js';
-import { maybe, uci } from '../lib/rpc.js';
+import { maybe, uci, ponStatus } from '../lib/rpc.js';
 import line from '../lib/line.js';
 import { topology } from '../lib/topology.js';
 
@@ -92,7 +92,7 @@ export default {
 		const tick = async () => {
 			const [ mode, port ] = line.mode();
 			const [ st, ln, pon, ifaces, topo, leases, radios ] = await Promise.all([
-				maybe('omci.agent', 'status', { device: 0 }).then(r => r.status || {}),
+				ponStatus(),
 				line.load(),
 				maybe('alphawrt', 'pon_info'),
 				maybe('network.interface', 'dump').then(r => r.interface || []),

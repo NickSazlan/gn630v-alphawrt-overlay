@@ -10,7 +10,7 @@
  * apply without the check and names the address to open, as LuCI did.
  */
 import { h, icon, rows, field, toggle, choice, modal, busy, toast } from '../lib/ui.js';
-import { call, maybe, uci, list } from '../lib/rpc.js';
+import { call, maybe, uci, list, ponStatus } from '../lib/rpc.js';
 import { save, awaitReconnect } from '../lib/apply.js';
 import line from '../lib/line.js';
 
@@ -404,7 +404,7 @@ function pollFibre() {
 	clearInterval(fibre.timer);
 	const tick = async () => {
 		if (!root?.isConnected || cur != 'fibre') return clearInterval(fibre.timer);
-		const [ st, pon ] = await Promise.all([ maybe('omci.agent', 'status', { device: 0 }).then(r => r.status || {}), maybe('alphawrt', 'pon_info') ]);
+		const [ st, pon ] = await Promise.all([ ponStatus(), maybe('alphawrt', 'pon_info') ]);
 		const rx = line.dbm(st.bosa_rx_power_nw);
 		fibre.stage = st.state == 5 ? 3 : rx != null && rx > -32 ? (st.state >= 2 && st.state <= 4 ? 2 : 1) : 0;
 		fibre.light = rx != null ? `${rx.toFixed(1).replace('-', '−')} dBm` : null;

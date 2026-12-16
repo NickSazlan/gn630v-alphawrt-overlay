@@ -1,0 +1,52 @@
+# AlphaWRT homelab extras preserved across sysupgrade.
+# The image rootfs has ~1.3 MiB free, so haproxy/acme live in the overlay;
+# these paths keep their binaries, libraries, init scripts and data via the
+# normal sysupgrade config backup.
+/etc/pihole/gravity.db
+/etc/config/acme
+/etc/acme
+/etc/ssl/acme
+/etc/haproxy.cfg
+/etc/haproxy
+/etc/config/openssl
+/etc/ssl/openssl.cnf
+/etc/init.d/haproxy
+/etc/init.d/acme
+/etc/init.d/openssl
+/etc/init.d/socat
+/etc/rc.d/K80haproxy
+/etc/rc.d/K99socat
+/etc/rc.d/S13openssl
+/etc/rc.d/S20acme
+/etc/rc.d/S99haproxy
+/etc/rc.d/S99socat
+/usr/lib/acme
+/usr/lib/libcrypto.so.3
+/usr/lib/libssl.so.3
+/usr/lib/libcurl.so.4
+/usr/lib/libcurl.so.4.8.0
+/usr/lib/libltdl.so.7
+/usr/lib/libltdl.so.7.3.6
+/usr/lib/liblua5.4.so
+/usr/lib/liblua5.4.so.0
+/usr/lib/liblua5.4.so.0.0
+/usr/lib/liblua5.4.so.0.0.0
+/usr/lib/libpcre2-8.so
+/usr/lib/libpcre2-8.so.0
+/usr/lib/libpcre2-8.so.0.16.1
+/usr/lib/libpcre2-posix.so
+/usr/lib/libpcre2-posix.so.3
+/usr/lib/libpcre2-posix.so.3.0.9
+/usr/lib/libhistory.so
+/usr/lib/libhistory.so.8
+/usr/lib/libhistory.so.8.3
+/usr/lib/libreadline.so
+/usr/lib/libreadline.so.8
+/usr/lib/libreadline.so.8.3
+/usr/bin/curl
+/usr/bin/openssl
+/usr/bin/socat
+/usr/bin/wget
+/usr/libexec/wget-ssl
+/usr/sbin/haproxy
+/usr/share/rpcd/acl.d/yet-another-luci-app.json

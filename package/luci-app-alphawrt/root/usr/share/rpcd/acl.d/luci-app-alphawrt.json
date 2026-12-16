@@ -33,6 +33,13 @@
 				"omci.agent": [
 					"status"
 				],
+				"xpon.agent": [
+					"ploam",
+					"hw_status",
+					"telemetry",
+					"status",
+					"omci_status"
+				],
 				"system": [
 					"board",
 					"info"

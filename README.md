@@ -37,6 +37,8 @@
 
 > **Status: early test builds.** Verified on hardware: booting from either bank, the persistent overlay, the LAN switch, Wi-Fi 6 on both bands, encrypted DNS, LuCI, installing from the stock web UI, and going back to stock. GPON registration has reached O5 on a live line; stable Internet service over fibre is still under test. Read [Recovery](docs/RECOVERY.md) before flashing.
 
+> **Personal fork:** see [FORK-NOTES.md](FORK-NOTES.md) for the overlay enlargement patch, the PON UI fix, homelab persistence rules, release automation and lab validation notes.
+
 ---
 
 ## Supported hardware

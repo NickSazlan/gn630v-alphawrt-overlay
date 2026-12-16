@@ -4,7 +4,7 @@
  * luci-app-alphawrt's basic/home.js, laid out as ui-draft/home.html.
  */
 import { h, icon, badge, alert, rows, card, fmtTime, portName } from '../lib/ui.js';
-import { call, maybe, uci, list } from '../lib/rpc.js';
+import { call, maybe, uci, list, ponStatus } from '../lib/rpc.js';
 import line from '../lib/line.js';
 import { usage } from '../lib/stats.js';
 
@@ -80,7 +80,7 @@ export default {
 			const [ mode, port ] = line.mode();
 			const wifiIfaces = uci.sections('wireless', 'wifi-iface');
 			const [ st, ln, ifaces, leases, wstatus, sys, pon, dev, pi ] = await Promise.all([
-				maybe('omci.agent', 'status', { device: 0 }).then(r => r.status || {}),
+				ponStatus(),
 				line.load(),
 				maybe('network.interface', 'dump').then(r => r.interface || []),
 				maybe('luci-rpc', 'getDHCPLeases', { family: 4 }).then(r => r.dhcp_leases || []),

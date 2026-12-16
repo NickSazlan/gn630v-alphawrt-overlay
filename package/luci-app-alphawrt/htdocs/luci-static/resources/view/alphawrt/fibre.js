@@ -14,12 +14,61 @@
  * The report holds no serial number, PLOAM password or MAC address.
  */
 
-var callOmciStatus = rpc.declare({
-	object: 'omci.agent',
-	method: 'status',
-	params: [ 'device' ],
-	expect: { status: {} }
+var callPonPloam = rpc.declare({
+	object: 'xpon.agent',
+	method: 'ploam',
+	params: [ 'device' ]
 });
+
+var callPonHw = rpc.declare({
+	object: 'xpon.agent',
+	method: 'hw_status',
+	params: [ 'device' ]
+});
+
+var callPonTel = rpc.declare({
+	object: 'xpon.agent',
+	method: 'telemetry',
+	params: [ 'device' ]
+});
+
+var callPonStatus = rpc.declare({
+	object: 'xpon.agent',
+	method: 'status',
+	params: [ 'device' ]
+});
+
+var callPonOmci = rpc.declare({
+	object: 'xpon.agent',
+	method: 'omci_status',
+	params: [ 'device' ]
+});
+
+/*
+ * PON status in the shape the pages expect (was omci.agent status; 0.6.0 only
+ * carries xpon.agent). Same mapping as rpcd's alphawrt.fibre pon_status().
+ */
+function callOmciStatus(dev) {
+	function ok(p) { return p.catch(function() { return {}; }); }
+
+	return Promise.all([
+		ok(callPonPloam(dev)), ok(callPonHw(dev)), ok(callPonTel(dev)),
+		ok(callPonStatus(dev)), ok(callPonOmci(dev))
+	]).then(function(a) {
+		var p = a[0].ploam || {}, h = a[1].hw || {}, t = a[2].telemetry || {},
+		    s = a[3].status || {}, o = a[4].status || {};
+
+		return {
+			state: p.state, onu_id: (p.onu_id != null ? p.onu_id : h.onu_id), los: s.los,
+			fec_downstream: h.fec_ds ? 2 : 0, fec_upstream: h.fec_us ? 2 : 0,
+			channel_up: o.channel_up, mib_sync: o.mib_sync, olt_vendor: o.olt_vendor,
+			agent_operational: o.operational,
+			bosa_rx_power_nw: t.rx_power_nw, bosa_tx_power_nw: t.tx_power_nw,
+			bosa_temperature_mc: (t.bosa_temp_mc != null ? t.bosa_temp_mc : t.temp_mc),
+			bosa_voltage_uv: t.voltage_uv, bosa_bias_ua: t.bias_ua, bosa_alarms: t.alarms
+		};
+	});
+}
 
 var callPonInfo = rpc.declare({
 	object: 'alphawrt',
