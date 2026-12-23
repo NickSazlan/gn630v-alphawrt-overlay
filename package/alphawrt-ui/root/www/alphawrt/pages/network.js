@@ -1,11 +1,14 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Copyright (C) 2026 Razman Zaidi
+// Copyright (C) 2026 Boztekno
 /*
  * Network: everything about the home network in one place. This box's
  * address and the DHCP range, where names are looked up (DNS), local names
  * IPv6, local names and port forwards. Moved here from Devices, System and
  * Home lab.
  */
-import { h, icon, card, badge, field, choice, toggle, modal, busy, toast, redraw, fmtTime } from '../lib/ui.js';
-import { uci, list, call, maybe } from '../lib/rpc.js';
+import { h, icon, card, badge, field, choice, toggle, modal, busy, toast, redraw, fmtTime, more } from '../lib/ui.js';
+import { uci, list, call, maybe, hintName } from '../lib/rpc.js';
 import { save } from '../lib/apply.js';
 
 const IP4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
@@ -25,14 +28,54 @@ export default {
 		const bridge = uci.get('alphawrt', 'setup', 'mode') == 'bridge';
 		const ifaces = bridge ? [] : (await maybe('network.interface', 'dump')).interface || [];
 		const flood = bridge ? null : await maybe('alphawrt-synproxy', 'status', {}, null);
+		const share = bridge ? null : await maybe('alphawrt-antitether', 'status', {}, null);
+		const hints = share?.sharers?.length ? await maybe('luci-rpc', 'getHostHints') : {};
+		const fold = more('network');
+		fold.body.append(...[ this.ipv6(bridge, ifaces), this.names(bridge), this.sharing(share, hints) ].filter(Boolean));
 		main.append(h('h1', { class: 'text-2xl font-bold' }, 'Network'),
 			h('div', { class: 'grid gap-4 lg:grid-cols-2 items-start' },
 				this.lan(),
 				this.login(bridge),
 				this.dns(),
-				this.ipv6(bridge, ifaces),
-				this.names(bridge),
-				this.forwards(bridge, flood)));
+				this.forwards(bridge, flood)),
+			fold.body.children.length ? fold : '');
+	},
+
+	/*
+	 * Hotspot sharing block (alphawrt-antitether): a device that shares its
+	 * connection is one more hop, so what hangs off it arrives with TTL 63 or
+	 * 127 and is dropped. Lists who tried in the last day. Hidden in bridge
+	 * mode and on builds without the package.
+	 */
+	sharing(st, hints) {
+		if (!st || st.enabled == null) return null;
+		const on = toggle('Block hotspot sharing', st.enabled,
+			'Devices on your Wi-Fi or cables keep their own internet, but can’t share it on with their phone hotspot or a router of their own.');
+		on.input.addEventListener('change', async () => {
+			on.input.disabled = true;
+			const r = await call('alphawrt-antitether', 'set', { enabled: on.input.checked }).catch(e => ({ error: e.message }));
+			on.input.disabled = false;
+			if (r.error) { on.input.checked = st.enabled; return toast('bad', r.error); }
+			toast('ok', on.input.checked ? 'Hotspot sharing blocked.' : 'Hotspot sharing allowed.');
+			redraw();
+		});
+		const [ level, word ] = !st.enabled ? [ 'off', 'Off' ] : !st.loaded ? [ 'bad', 'Not running' ] : [ 'ok', 'On' ];
+		const ago = s => s < 60 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`;
+		const name = mac => { const x = hints[mac.toUpperCase()] || hints[mac]; return hintName(x) || (x?.ipaddrs || [])[0] || mac; };
+		const who = st.sharers || [];
+		const clear = async () => { await call('alphawrt-antitether', 'clear', {}).catch(() => null); redraw(); };
+		return card('block', 'Hotspot sharing', badge(level, word), h('div', { class: 'space-y-3' },
+			on,
+			st.enabled && !st.loaded && h('p', { class: 'text-sm' }, 'Its rules didn’t load; the system log says why.'),
+			st.enabled && st.loaded && (who.length
+				? h('div', { class: 'space-y-2' },
+					h('p', { class: 'text-sm opacity-80' }, `Tried to share in the last day (${Number(st.dropped).toLocaleString()} packets blocked since the box started):`),
+					h('ul', { class: 'divide-y divide-base-300' }, who.map(d => h('li', { class: 'flex items-center gap-3 py-2' },
+						h('span', { class: 'flex-1 min-w-0' }, h('span', { class: 'block font-medium truncate' }, name(d.mac)), h('span', { class: 'block text-sm opacity-70' }, d.mac.toUpperCase())),
+						h('span', { class: 'text-sm opacity-70' }, ago(d.seen))))),
+					h('div', { class: 'card-actions justify-end' }, h('button', { class: 'btn btn-sm btn-ghost', onclick: clear }, 'Clear list')))
+				: h('p', { class: 'text-sm opacity-70' }, 'No device has tried to share in the last day.')),
+			h('p', { class: 'text-sm opacity-70' }, 'Also blocks a router behind this box; access points and switches are fine.')));
 	},
 
 	/*
@@ -136,7 +179,7 @@ export default {
 			if (await save(ops, { what: 'Saving DNS' }).catch(e => { toast('bad', e.message); return null; })) { toast('ok', 'DNS saved.'); redraw(); }
 		};
 		return card('globe', 'DNS', null, h('div', {},
-			h('p', { class: 'text-sm opacity-80' }, 'Turns names like google.com into addresses for every device here. Encrypted uses Google, which points video and downloads at servers near you, with Cloudflare as backup; neither blocks anything, so ad blocking is Pi-hole’s job.'),
+			h('p', { class: 'text-sm opacity-80' }, 'Encrypted uses Google, with Cloudflare as backup. Ad blocking is on the Pi-hole page.'),
 			sel, own,
 			h('div', { class: 'card-actions justify-end mt-3' }, h('button', { class: 'btn btn-primary btn-sm', onclick: go }, 'Save'))));
 	},
@@ -241,7 +284,7 @@ export default {
 			h('p', { class: 'text-sm opacity-80' }, text),
 			st.answered > 0 && h('p', { class: 'text-sm opacity-70' }, `Since the box started: ${n(st.answered)} connection attempts answered, ${n(st.completed)} completed by real clients.`),
 			mode,
-			h('p', { class: 'text-sm opacity-70' }, 'Automatic turns on within a second of a flood and off after 10 quiet minutes. Always on also covers that first second, but those connections skip hardware offload, and Windows browsers may download a little slower through it.'));
+			h('p', { class: 'text-sm opacity-70' }, 'Automatic starts within a second of a flood. Always on skips hardware offload, so downloads can be a little slower.'));
 	},
 
 	names(bridge) {

@@ -1,17 +1,20 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Copyright (C) 2026 Razman Zaidi
 /*
  * Fibre: verdict, light and laser with a 24 h chart, line errors explained
  * with the bit error rate against the ISP's alarms, registration, Internet
  * checks and the event log, plus a text report for ISP tickets (no serial
  * number, PLOAM password or MAC address). Port of luci-app-alphawrt's
- * alphawrt/fibre.js.
+ * alphawrt/fibre.js. With alphawrt-cwmp installed, an ISP management
+ * (TR-069) card: status, the refused ISP requests, and its settings.
  */
-import { h, icon, alert, rows, card, fmtTime, portName } from '../lib/ui.js';
-import { maybe, uci, ponStatus } from '../lib/rpc.js';
+import { h, icon, alert, badge, rows, card, field, toggle, toast, fmtTime, portName, MODES, more } from '../lib/ui.js';
+import { maybe, uci } from '../lib/rpc.js';
+import { save } from '../lib/apply.js';
 import line from '../lib/line.js';
 import { topology } from '../lib/topology.js';
 
 const PON_STATES = [ 'No fibre', 'Initial (O1)', 'Standby (O2)', 'Serial number (O3)', 'Ranging (O4)', 'Registered (O5)', 'Signal lost (O6)', 'Stopped by the ISP (O7)' ];
-const MODES = { combo: 'Combo (fibre and router)', bridge: 'Bridge (fibre only)', router: 'Router' };
 
 /* name, key in line.errors(), live counter, what it means */
 const ERRORS = [
@@ -78,21 +81,35 @@ function range(ln, col, fmt) {
 
 const note = t => h('p', { class: 'text-xs opacity-70 mt-3' }, t);
 
+/* TR-069: where a setting came from, and the refused requests in plain words */
+const FROM = { setting: 'set here', preset: 'ISP preset', stock: 'stock firmware', olt: 'the ISP’s OLT', dhcp: 'DHCP' };
+const ASKED = { SetParameterValues: 'Change settings', Download: 'Download a file or firmware', ScheduleDownload: 'Download a file or firmware',
+	Upload: 'Copy a file off the box', Reboot: 'Restart', FactoryReset: 'Factory reset', AddObject: 'Add an entry', DeleteObject: 'Delete an entry',
+	ScheduleInform: 'Schedule a check-in', ChangeDUState: 'Install software' };
+const ago = t => t ? `${fmtTime(Math.max(0, Math.round(Date.now() / 1000 - t)))} ago` : 'never';
+const shortName = n => n.replace(/^(InternetGatewayDevice|Device)\./, '');
+
 export default {
 	title: 'Fibre',
 
 	async render(main) {
-		const [ board ] = await Promise.all([ maybe('system', 'board'), uci.load('alphawrt', 'network', 'omci', 'xpon') ]);
+		const [ board ] = await Promise.all([ maybe('system', 'board'), uci.load('alphawrt', 'network', 'omci', 'xpon', 'cwmp') ]);
 		const body = h('div', { class: 'space-y-4' });
+		/* outside body, so a refresh doesn't wipe what's being typed */
+		const acs = uci.get('cwmp', 'main') ? this.acs() : '';
 		let last = null;
+		/* line errors, events and the ISP's management (TR-069) fold away; the
+		 * fold stays put across refreshes, its contents are redrawn */
+		const fold = more('fibre', 'Line errors, events and ISP management'), detail = h('div', { class: 'space-y-4 lg:col-span-2' });
+		fold.body.append(detail, acs);
 		main.append(h('div', { class: 'flex items-center justify-between gap-4' },
 			h('h1', { class: 'text-2xl font-bold' }, 'Fibre'),
-			h('button', { class: 'btn btn-sm btn-outline btn-primary', onclick: () => last && this.report(last, board) }, 'Download report')), body);
+			h('button', { class: 'btn btn-sm btn-ghost', onclick: () => last && this.report(last, board) }, 'Download report')), body, fold);
 
 		const tick = async () => {
 			const [ mode, port ] = line.mode();
 			const [ st, ln, pon, ifaces, topo, leases, radios ] = await Promise.all([
-				ponStatus(),
+				maybe('alphawrt.fibre', 'status').then(r => r.status || {}),
 				line.load(),
 				maybe('alphawrt', 'pon_info'),
 				maybe('network.interface', 'dump').then(r => r.interface || []),
@@ -110,11 +127,74 @@ export default {
 				alert(v.level, v.title, v.text),
 				sn ? alert('warn', sn.title, sn.text, h('a', { href: '#/setup', class: 'btn btn-sm btn-warning mt-2' }, 'Open Quick Setup')) : '',
 				this.rxChart(ln), h('div', { class: 'grid gap-4 lg:grid-cols-2 items-start' },
-				h('div', { class: 'space-y-4' }, this.light(st, ln), this.registration(st, pon)), this.internet(mode, port, ln, wan, wanUp)),
-				this.errors(st, ln), this.events(ln));
+				h('div', { class: 'space-y-4' }, this.light(st, ln), this.registration(st, pon)), this.internet(mode, port, ln, wan, wanUp)));
+			detail.replaceChildren(this.errors(st, ln), this.events(ln));
+			if (acs) await acs.refresh();
 		};
 		await tick();
 		return tick;
+	},
+
+	/* ISP management (TR-069): read-only, so the card says what the ISP sees and what it was refused */
+	acs() {
+		const on = uci.get('cwmp', 'main', 'enabled') != '0', o = k => uci.get('cwmp', 'main', k) || '';
+		const head = h('span'), status = h('div', { class: 'space-y-3' });
+		const en = toggle('ISP management on', on, 'Lets your ISP’s system read the fibre signal, optics and connected devices, as the stock firmware does. Every change it asks for is refused.');
+		const f = {
+			vlan: field('TR-069 VLAN', { value: o('vlan'), type: 'number', placeholder: 'automatic', hint: 'Leave empty to take it from the stock firmware, the ISP’s OLT or the ISP preset.' }),
+			url: field('ACS address', { value: o('url'), placeholder: 'automatic', hint: 'Your ISP’s management server, e.g. http://acs.example.com:7547/. Leave empty for automatic (also from DHCP).' }),
+			username: field('ACS username', { value: o('username'), placeholder: 'automatic' }),
+			password: field('ACS password', { value: o('password'), password: true, placeholder: 'automatic' }),
+			connreq_username: field('Connection-request username', { value: o('connreq_username'), placeholder: 'automatic', hint: 'What the ISP’s server uses to ask the box to check in now.' }),
+			connreq_password: field('Connection-request password', { value: o('connreq_password'), password: true, placeholder: 'automatic' })
+		};
+		const btn = h('button', { type: 'button', class: 'btn btn-sm btn-primary', onclick: async () => {
+			const v = Object.fromEntries(Object.entries(f).map(([ k, x ]) => [ k, x.input.value.trim() ]));
+			if (v.vlan && !(/^\d+$/.test(v.vlan) && +v.vlan >= 1 && +v.vlan <= 4094)) return toast('warn', 'The VLAN is a number from 1 to 4094.');
+			if (v.url && !/^https?:\/\/[^\s/]+/.test(v.url)) return toast('warn', 'The ACS address starts with http:// or https://.');
+			const set = { enabled: en.input.checked ? '1' : '0' }, ops = [];
+			for (const k in v) v[k] ? set[k] = v[k] : o(k) && ops.push([ 'unset', 'cwmp', 'main', k ]);
+			btn.disabled = true;
+			try {
+				if (await save([ [ 'set', 'cwmp', 'main', set ], ...ops ], { what: 'Saving ISP management' })) {
+					await uci.load('cwmp');
+					toast('ok', 'ISP management saved.');
+					el.refresh();
+				}
+			} catch (e) { toast('bad', e.message); }
+			btn.disabled = false;
+		} }, 'Save');
+		const el = card('key', 'ISP management (TR-069)', head, h('div', { class: 'space-y-3' }, status,
+			h('details', { class: 'collapse collapse-arrow bg-base-200' },
+				h('summary', { class: 'collapse-title text-sm font-medium' }, 'Settings'),
+				h('div', { class: 'collapse-content space-y-1' }, en,
+					h('div', { class: 'grid gap-x-4 sm:grid-cols-2' }, Object.values(f)),
+					h('div', { class: 'flex justify-end pt-2' }, btn)))), [ 'Exchange log in Advanced', '/cgi-bin/luci/admin/services/cwmp' ]);
+		el.refresh = async () => {
+			const [ s, ifc ] = await Promise.all([ maybe('alphawrt.cwmp', 'status'), maybe('network.interface.tr069', 'status') ]);
+			const st = s.status, c = s.config || {}, src = c.source || {}, cr = s.connreq || {}, ref = s.refused || [];
+			const ip = ifc['ipv4-address']?.[0]?.address;
+			const live = uci.get('cwmp', 'main', 'enabled') != '0';
+			head.replaceChildren(!live ? badge('off', 'Off') : st?.ok ? badge('ok', 'Read-only') : badge('warn', 'Waiting'));
+			status.replaceChildren(
+				live && st && !st.ok && st.error ? alert('warn', 'Not talking to the ISP yet', st.error) : '',
+				rows([
+					[ 'Connection', ifc.up ? `Up, ${ip || '?'}${c.mgmt?.vid ? `, VLAN ${c.mgmt.vid}` : ''}` : 'Down' ],
+					[ 'TR-069 VLAN', c.mgmt?.vid ? `${c.mgmt.vid} (${FROM[src.vlan] || '?'})` : 'not known yet' ],
+					[ 'ACS address', c.acs?.url ? h('span', {}, h('span', { class: 'font-mono text-xs break-all' }, c.acs.url), ` (${FROM[src.acs] || '?'})`) : 'not known yet' ],
+					[ 'Last check-in', st?.time ? `${ago(st.time)}, ${st.ok ? 'OK' : 'failed'}` : 'none yet' ],
+					[ 'Next check-in', st?.next && live ? (st.next > Date.now() / 1000 ? `in ${fmtTime(Math.round(st.next - Date.now() / 1000))}` : 'now') : '—' ],
+					[ 'Last request to check in', cr.last_ok ? ago(cr.last_ok.time) : 'none yet' ],
+					[ 'Requests refused', String(ref.length) ]
+				]),
+				ref.length ? h('div', {}, h('p', { class: 'text-sm font-medium mb-1' }, 'What the ISP tried to change (all refused)'),
+					h('ul', { class: 'text-xs space-y-1 max-h-60 overflow-y-auto bg-base-200 rounded-box p-3' }, ref.slice().reverse().map(r =>
+						h('li', {}, h('span', { class: 'opacity-60 tabular-nums' }, new Date(r.time * 1000).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })), ' ',
+							h('span', { class: 'font-medium' }, ASKED[r.method] || r.method),
+							r.params?.length ? h('span', { class: 'block font-mono opacity-70 break-all' }, r.params.map(shortName).join(', ')) : '')))) : '',
+				note('Values the ISP sent are never kept, only what it tried to change. The list starts again when the box restarts.'));
+		};
+		return el;
 	},
 
 	light(st, ln) {
@@ -128,13 +208,13 @@ export default {
 			[ 'Optics temperature', st.bosa_temperature_mc ? h('span', {}, `${(st.bosa_temperature_mc / 1000).toFixed(1)} °C`,
 				h('span', { class: 'block text-xs font-normal opacity-60' }, `24 h: ${range(ln, line.COL.temp, t => `${(t / 1000).toFixed(0)} °C`)}`)) : '—' ],
 			[ 'Optics voltage', st.bosa_voltage_uv ? `${(st.bosa_voltage_uv / 1e6).toFixed(2)} V` : '—' ]
-		]), note('Weak light means a dirty connector, a tight bend or a damaged fibre. A laser current that keeps rising at the same sent light means the laser is ageing.')));
+		]), note('Weak light: a dirty connector, a tight bend or a damaged fibre.')));
 	},
 
 	rxChart(ln) {
 		return card('fibre', 'Received light, last 24 h', null, h('div', {},
 			chart(ln, r => r[line.COL.rx] > 0 ? line.dbm(r[line.COL.rx]) : NaN, y => minus(`${y.toFixed(1)} dBm`), ln.thr.rxMin, 160),
-			note(`Red marks: no light. The dashed line is the lowest light the box works with (${minus(ln.thr.rxMin)} dBm), when it’s in range. A line that sags or jumps while nobody touched the fibre points to a loose connector or a fibre being bent.`)));
+			note(`Red: no light. Dashed: the lowest light that works (${minus(ln.thr.rxMin)} dBm). Sags or jumps mean a loose or bent fibre.`)));
 	},
 
 	registration(st, pon) {
@@ -169,7 +249,7 @@ export default {
 			[ 'Delay over 24 h', pings.length ? `average ${Math.round(pings.reduce((a, b) => a + b, 0) / pings.length)} ms, worst ${Math.max(...pings)} ms` : '—' ]
 		]), chart(ln, r => r[COL.loss] == 100 ? NaN : r[COL.ping], y => `${Math.round(y)} ms`),
 			logins.length > 0 && h('pre', { class: 'text-xs whitespace-pre-wrap bg-base-200 rounded-box p-3' }, logins.slice(-10).reverse().join('\n')),
-			note('Once a minute the box pings the ISP’s gateway (3 pings). Red marks: no reply at all. Below: Internet logins, drops and what the ISP’s server said, last 24 h.')));
+			note('A ping to the ISP’s gateway every minute. Red: no reply. Below: logins and drops, last 24 h.')));
 	},
 
 	errors(st, ln) {

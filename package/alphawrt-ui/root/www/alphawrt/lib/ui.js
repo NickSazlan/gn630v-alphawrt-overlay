@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Copyright (C) 2026 Razman Zaidi
 /*
  * Building blocks for the pages: an h() element helper, inline icons, the
  * logo, and the daisyUI pieces every page uses. Class names are written out
@@ -26,6 +28,7 @@ const ICONS = {
 	box: 'M3 13h18v6H3zM7 16h.01M11 16h.01M8 13 6 6M16 13l2-7',
 	vpn: 'M12 3l8 3v6c0 5-4 8-8 9-4-1-8-4-8-9V6z',
 	phone: 'M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2',
+	mobile: 'M7 2h10a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1zM11 18h2',
 	speed: 'M4 17a8 8 0 1 1 16 0M12 17l4-5M12 17h.01',
 	sun: 'M12 3v2M12 19v2M5.6 5.6 7 7M17 17l1.4 1.4M3 12h2M19 12h2M5.6 18.4 7 17M17 7l1.4-1.4M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z',
 	moon: 'M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z',
@@ -47,6 +50,7 @@ const ICONS = {
 	qr: 'M3 3h6v6H3zM15 3h6v6h-6zM3 15h6v6H3zM14 14h3v3h-3zM18 18h3v3h-3zM14 18h3v3h-3zM18 14h3v3h-3z',
 	trash: 'M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2',
 	plus: 'M12 5v14M5 12h14',
+	mesh: 'M12 3a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM5 17a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM19 17a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM12 7v5M12 12l-6 5M12 12l6 5',
 	copy: 'M8 4v12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7.242a2 2 0 0 0-.602-1.43L16.083 2.57A2 2 0 0 0 14.685 2H10a2 2 0 0 0-2 2zM16 18v2a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h2'
 };
 
@@ -98,12 +102,12 @@ export function rows(list, cls = '') {
 	]));
 }
 
+/* ic is kept for the callers but no longer drawn: plain titles read calmer */
 export function card(ic, title, status, body, link) {
 	return h('section', { class: 'card bg-base-100 border border-base-300' },
 		h('div', { class: 'card-body gap-4 p-5' },
-			h('div', { class: 'flex items-center gap-2' },
-				h('span', { class: 'grid place-items-center size-9 rounded-full bg-base-200 text-primary' }, icon(ic)),
-				h('h2', { class: 'card-title text-lg flex-1' }, title),
+			h('div', { class: 'flex items-center gap-2 min-h-6' },
+				h('h2', { class: 'text-base font-semibold flex-1' }, title),
 				status),
 			body,
 			link && h('div', { class: 'card-actions justify-end mt-auto' },
@@ -114,6 +118,21 @@ export function fmtTime(s) {
 	const d = Math.floor(s / 86400), hr = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
 	return d ? `${d} d ${hr} h` : hr ? `${hr} h ${m} min` : `${m} min`;
 }
+
+/* rarely used settings, folded under one line; it remembers being opened for
+ * the rest of the visit. The returned element's .body is the place to fill. */
+const opened = new Set();
+export function more(key, label = 'More settings', cls = 'grid gap-4 lg:grid-cols-2 items-start pt-3') {
+	const body = h('div', { class: cls });
+	const el = h('details', { class: 'group', open: opened.has(key) },
+		h('summary', { class: 'cursor-pointer select-none list-none flex items-center gap-2 py-2 text-sm font-medium opacity-75 hover:opacity-100' },
+			icon('chevron', 'size-4 transition-transform group-open:rotate-90'), label), body);
+	el.addEventListener('toggle', () => el.open ? opened.add(key) : opened.delete(key));
+	el.body = body;
+	return el;
+}
+
+export const MODES = { combo: 'Combo (fibre and router)', halfbridge: 'Half-bridge (fibre and your router)', bridge: 'Bridge (fibre only)', router: 'Router', ap: 'Mesh access point' };
 
 export function portName(p) { return p ? p.replace(/^lan(\d+)$/, 'LAN $1') : '?'; }
 

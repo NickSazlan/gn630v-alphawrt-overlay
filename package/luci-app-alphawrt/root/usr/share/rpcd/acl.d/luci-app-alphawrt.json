@@ -8,9 +8,11 @@
 					"wan_mode",
 					"presets",
 					"stock_identity",
+					"stock_wan",
 					"pon_info",
 					"line",
-					"cpu"
+					"cpu",
+					"hb_clients"
 				],
 				"iwinfo": [
 					"assoclist",
@@ -30,15 +32,8 @@
 					"dump",
 					"status"
 				],
-				"omci.agent": [
+				"alphawrt.fibre": [
 					"status"
-				],
-				"xpon.agent": [
-					"ploam",
-					"hw_status",
-					"telemetry",
-					"status",
-					"omci_status"
 				],
 				"system": [
 					"board",
@@ -68,7 +63,8 @@
 				"alphawrt": [
 					"set_bank",
 					"set_wan_mode",
-					"set_identity"
+					"set_identity",
+					"hb_apply"
 				]
 			},
 			"uci": [

@@ -5,7 +5,8 @@
 # the installed files across sysupgrade.
 set -eu
 
-apk update --force-missing-repositories
+# The airoha/en7523 target feed may be missing (404); still install from available feeds.
+apk update --force-missing-repositories || true
 apk add --force-missing-repositories \
 	haproxy acme-acmesh acme-acmesh-dnsapi acme-common
 

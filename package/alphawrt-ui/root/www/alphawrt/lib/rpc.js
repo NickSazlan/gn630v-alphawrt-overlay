@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Copyright (C) 2026 Razman Zaidi
 /*
  * ubus over uhttpd's /ubus JSON-RPC, the uci reads on top of it, and the
  * login shared with LuCI.
@@ -44,29 +46,6 @@ export async function call(object, method, args = {}, session = sid) {
 /* call(), but a missing object or failed call gives `fallback` (for optional services) */
 export const maybe = (object, method, args, fallback = {}) =>
 	call(object, method, args).catch(e => { if (e instanceof AuthError) throw e; return fallback; });
-
-/*
- * PON status in the shape the pages expect (was omci.agent status; 0.6.0 only
- * carries xpon.agent). Same mapping as rpcd's alphawrt.fibre pon_status().
- */
-export async function ponStatus() {
-	const [ pl, hw, tel, st, om ] = await Promise.all([
-		maybe('xpon.agent', 'ploam', { device: 0 }).then(r => r.ploam || {}),
-		maybe('xpon.agent', 'hw_status', { device: 0 }).then(r => r.hw || {}),
-		maybe('xpon.agent', 'telemetry', { device: 0 }).then(r => r.telemetry || {}),
-		maybe('xpon.agent', 'status', { device: 0 }).then(r => r.status || {}),
-		maybe('xpon.agent', 'omci_status', { device: 0 }).then(r => r.status || {})
-	]);
-	return {
-		state: pl.state, onu_id: pl.onu_id ?? hw.onu_id, los: st.los,
-		fec_downstream: hw.fec_ds ? 2 : 0, fec_upstream: hw.fec_us ? 2 : 0,
-		channel_up: om.channel_up, mib_sync: om.mib_sync, olt_vendor: om.olt_vendor,
-		agent_operational: om.operational,
-		bosa_rx_power_nw: tel.rx_power_nw, bosa_tx_power_nw: tel.tx_power_nw,
-		bosa_temperature_mc: tel.bosa_temp_mc ?? tel.temp_mc, bosa_voltage_uv: tel.voltage_uv,
-		bosa_bias_ua: tel.bias_ua, bosa_alarms: tel.alarms
-	};
-}
 
 export const loggedIn = () => !!sid;
 
@@ -124,6 +103,9 @@ export const uci = {
 export const list = v => v == null ? [] : Array.isArray(v) ? v : String(v).split(/\s+/).filter(Boolean);
 
 export const sessionId = () => sid;
+
+/* a host hint's name without the local domain ("tv.lan" -> "tv") */
+export const hintName = x => x?.name?.replace(/\..*$/, '');
 
 /* upload a file to the box through cgi-io (the same way LuCI's ui.uploadFile does) */
 export async function upload(path, file) {

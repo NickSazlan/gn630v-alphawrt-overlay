@@ -8,13 +8,17 @@ Choose the image for the firmware currently running: **factory** is only for the
 1. Connect a computer to a LAN port and open the stock web UI.
 2. System → Upgrade, choose the **firmware** type, select `*-squashfs-tclinux-factory.bin` (keep `tclinux` in the file name) and start.
 3. Stock writes AlphaWRT into the **inactive** bank, switches to it and reboots. The first boot sets up the overlay.
-4. AlphaWRT is at http://192.168.1.1, user `root`, no password until you set one.
+4. AlphaWRT is at http://192.168.1.1, user `root`, no password until you set one. Over Wi-Fi, join **AlphaWRT GN630V 2.4G** or **AlphaWRT GN630V 5G**, password `12345678`. If you still see `SKYMESH_…_BH_…` and no AlphaWRT network, the box is running stock: the install didn't take.
 
 Stock stays in the other bank. Preserve that stock bank as your rollback path. To go back: `alphawrt-bootbank stock`, then `reboot`.
 
 ### TM UniFi identity
 
 If TM supplied and provisioned the same GN630V you are flashing, open Quick Setup, choose **Unifi (TM)**, then click **Use the identity saved by the stock firmware** on the fibre identity step. It copies the identity from this box's stock configuration, so you do not need to type those identity fields. This does not configure Internet or VLAN settings; set those for your own service. Do not use this option if the GN630V was not supplied and provisioned for your line.
+
+### Converge
+
+Open Quick Setup and choose **Converge (Philippines)**: it sets automatic IP (DHCP) on VLAN 10, as in the stock firmware. If the stock firmware is still in the other bank, it also fills in the GPON serial and the Internet VLAN from the stock configuration, and the fibre identity step says what it filled in. Otherwise enter the GPON serial printed on the label at the back of the GN630V; on the tested line Converge accepted the unit with it. Converge did not check the PLOAM password there: the stock firmware's is blank, so you can leave it empty. It also sets the TR-069 management VLAN 100 for read-only reporting to Converge (see [TR-069.md](TR-069.md)).
 
 ## The developer way: UART + U-Boot (with a full backup)
 Use this if you want a complete flash backup first (recommended), or the stock web UI isn't available.

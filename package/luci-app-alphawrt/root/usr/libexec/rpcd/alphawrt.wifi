@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (C) 2026 Razman Zaidi
 # rpcd backend for the Simple UI Wi-Fi page.
 #   status       both bands (name, password, security, on/off, channel,
 #                width, the allowed channels, what the self-healing channel
@@ -204,7 +206,11 @@ status() {
 		json_add_array widths
 		json_add_int "" 20
 		json_add_int "" 40
-		[ $band = 5g ] && { json_add_int "" 80; json_add_int "" 160; }
+		# 160 MHz only where the radio has it: an MT7915 running both bands
+		# (DBDC) stops at 80, and hostapd then fails to start the 5 GHz AP
+		[ $band = 5g ] && { json_add_int "" 80
+			ubus call iwinfo info "{\"device\":\"$radio\"}" 2>/dev/null |
+				jsonfilter -e '@.htmodes[*]' | grep -qx 'V\?HE160\|VHT160' && json_add_int "" 160; }
 		json_close_array
 		add_channels "$radio" $band
 		[ -n "$ch" ] && json_add_int channel "$ch"
@@ -236,9 +242,9 @@ status() {
 	json_close_array
 
 	json_add_object guest
-	if [ "$mode" = bridge ]; then
+	if [ "$mode" = bridge ] || [ "$mode" = ap ]; then
 		json_add_boolean available 0
-		json_add_string reason bridge
+		json_add_string reason "$mode"
 	else
 		json_add_boolean available 1
 	fi
@@ -290,8 +296,9 @@ guest_setup() {
 	local band radio ssid
 
 	json_init
-	if [ "$(uci -q get alphawrt.setup.mode)" = bridge ]; then
-		json_add_string error bridge
+	local m=$(uci -q get alphawrt.setup.mode)
+	if [ "$m" = bridge ] || [ "$m" = ap ]; then
+		json_add_string error "$m"
 		json_dump
 		return
 	fi
@@ -341,7 +348,8 @@ guest_setup() {
 		uci set firewall.guest_dns.dest_port=53
 		uci set firewall.guest_dns.target=ACCEPT
 	}
-	ssid="$(uci -q get wireless.default_radio0.ssid | cut -c1-26)-Guest"
+	# "AlphaWRT GN630V 2.4G" (out of the box) gives "AlphaWRT GN630V-Guest"
+	ssid="$(uci -q get wireless.default_radio0.ssid | sed 's/ 2\.4G$//' | cut -c1-26)-Guest"
 	for band in 2g 5g; do
 		radio=$(radio_of $band)
 		[ -n "$radio" ] || continue
@@ -363,6 +371,8 @@ guest_setup() {
 	uci commit dhcp
 	uci commit firewall
 	uci commit wireless
+	# mesh: the main box carries the new guest network to its access points
+	[ -x /usr/libexec/alphawrt/mesh-ap ] && { (sleep 1; /usr/libexec/alphawrt/mesh-ap) </dev/null >/dev/null 2>&1 & }
 	json_add_boolean ok 1
 	json_dump
 }

@@ -1,11 +1,14 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (C) 2026 Razman Zaidi
 # Fibre line monitor for the AlphaWRT diagnostics pages and the PON and
 # Internet LEDs. Every 2 s it sets the LEDs and notes changes worth an
 # event (registration state, PLOAM and OMCI news from the xpon driver,
 # light, line errors, Internet up/down); every 60 s it adds one history
 # line and checks the bit error rate against the OLT's SD/SF thresholds.
-# Everything stays in RAM under /tmp/alphawrt, so the flash is never
-# written.
+# History stays in RAM under /tmp/alphawrt. Events are also kept on
+# flash (a few a day; line errors at most one per 15 min), so after a
+# reboot or a power cut the Fibre page still shows what led up to it.
 #
 # LEDs, as the stock firmware does them:
 #   PON       on while the fibre has light; off with no light or when the
@@ -23,6 +26,7 @@
 D=/tmp/alphawrt
 HIST=$D/line.hist
 EVENTS=$D/events.log
+KEEP=/etc/alphawrt/events.log
 THR=$D/thresholds
 # xpon-agent on builds from upstream airoha, omci-agent on the others
 if [ -f /usr/share/rpcd/ucode/xpon.agent ]; then
@@ -31,15 +35,21 @@ else
 	AG=omci.agent MIBGET=mib_get
 fi
 
-mkdir -p $D
+mkdir -p $D ${KEEP%/*}
+touch $KEEP
+# after a reboot, start from the events before it
+[ -s $EVENTS ] || cp $KEEP $EVENTS
 
 ev() {
-	echo "$(date '+%F %T') $*" >> $EVENTS
+	echo "$(date '+%F %T') $*" | tee -a $KEEP >> $EVENTS
 	trim
 }
 
 trim() {
-	[ $(wc -l < $EVENTS) -gt 300 ] && { tail -n 200 $EVENTS > $EVENTS.t; mv $EVENTS.t $EVENTS; }
+	local f
+	for f in $EVENTS $KEEP; do
+		[ $(wc -l < $f) -gt 300 ] && { tail -n 200 $f > $f.t; mv $f.t $f; }
+	done
 }
 
 cnt() { /usr/libexec/alphawrt-counters | sed -n "s/^$1=//p"; }
@@ -115,6 +125,12 @@ anig() {
 	[ $sd -ge 4 ] && [ $sd -le 10 ] || sd=9
 	[ $lo -gt 0 ] && [ $lo -lt 255 ] && lo=$((lo * -5)) || lo=-280
 	[ $hi -gt 0 ] && [ $hi -lt 255 ] && hi=$((hi * -5)) || hi=-80
+	# Some OLTs (Huawei, on Unifi) send these as signed numbers, which read
+	# as above give nonsense like -120 dBm for -8, and every light then
+	# shows as too strong. Keep only limits a GPON receiver can have
+	# (low -35 to -20 dBm, high -15 to 0 dBm), else the receiver's own.
+	[ $lo -ge -350 ] && [ $lo -le -200 ] || lo=-280
+	[ $hi -ge -150 ] && [ $hi -le 0 ] || hi=-80
 	echo "$sf $sd $lo $hi"
 }
 
@@ -125,6 +141,9 @@ anig() {
 # the upstream xpon class logs "xpon0: GPON state -> O5", "OMCI MIB reset",
 # "GPON Deactivate_ONU-ID (msg_onu=N my_onu=N ...)" and, with the kernel
 # patches, "GPON O5 EqD adjustment: ... delta=N" and "dying-gasp interrupt"
+# Note: from kernel-patches/0016 the new stack logs "GPON state -> On" at debug
+# level only; O5 comes as "GPON O5 operational (ONU-ID=N)", and the other
+# states come from the poll and the Deactivate_ONU-ID line.
 # OFMT: awk's default rounds the kernel time, and a time rounded down lets
 # the same line through again on every poll
 kernel() {
@@ -134,6 +153,7 @@ kernel() {
 		{ t = int(substr($6, 2)) }
 		/GPON state -> / && match($0, /\([0-7]\), /) { print t, u, "state", substr($0, RSTART + 1, 1) }
 		/GPON state -> O[1-7]$/ { print t, u, "state", substr($0, length($0), 1) }
+		/GPON O5 operational \(ONU-ID=/ { print t, u, "state", 5 }
 		/Deactivate_ONU-ID from the OLT/ { print t, u, "deactivate" }
 		/GPON Deactivate_ONU-ID \(msg_onu=/ && match($0, /msg_onu=[0-9]+ my_onu=[0-9]+/) {
 			split(substr($0, RSTART, RLENGTH), a, /[= ]/)
@@ -141,7 +161,8 @@ kernel() {
 		/GPON O4 EqD: / && match($0, /byte_delay=[0-9]+/) { print t, u, "eqd", substr($0, RSTART + 11, RLENGTH - 11) }
 		/GPON O5 EqD adjustment/ && match($0, /delta=-?[0-9]+/) { print t, u, "reranged", substr($0, RSTART + 6, RLENGTH - 6) }
 		/OMCI MIB reset/ { print t, u, "mib" }
-		/dying-gasp interrupt/ { print t, u, "gasp" }'
+		/dying-gasp interrupt/ { print t, u, "gasp" }
+		/restarting the PON/ && match($0, /for [0-9]+ s/) { print t, u, "regwd", substr($0, RSTART + 4, RLENGTH - 6) }'
 }
 
 # pado <epoch>: PPPoE discovery timeouts (no PADO: nobody answered) since then
@@ -178,9 +199,9 @@ ev "monitor started"
 trap 'kill $! 2>/dev/null; wait $!; exit 0' TERM INT
 while :; do
 	st= rx= tx= bias= temp= btemp=
-	# router mode (set on the previous pass) doesn't use the fibre: skip the
+	# router and AP modes (set on the previous pass) don't use the fibre: skip the
 	# agent's ubus calls on every pass (GitHub #11)
-	if [ "$mode" = router ]; then
+	if [ "$mode" = router ] || [ "$mode" = ap ]; then
 		:
 	elif [ $AG = xpon.agent ]; then
 		st=$(ubus call xpon.agent ploam '{"device":0}' 2>/dev/null | jsonfilter -e @.ploam.state)
@@ -193,6 +214,7 @@ while :; do
 		eval "$(echo "$s" | jsonfilter -e 'st=@.status.state' -e 'rx=@.status.bosa_rx_power_nw' \
 			-e 'tx=@.status.bosa_tx_power_nw' -e 'bias=@.status.bosa_bias_ua' -e 'temp=@.status.bosa_temperature_mc' 2>/dev/null)"
 	fi
+	rxread=$rx
 	st=${st:-0} rx=${rx:-0} tx=${tx:-0} bias=${bias:-0} temp=${temp:-0}
 
 	while read -r t u k a; do
@@ -220,21 +242,37 @@ while :; do
 			;;
 		gasp)
 			m="power failing: dying gasp sent to the ISP" ;;
+		regwd)
+			m="fibre: light but no registration for $a s; restarted the fibre link (as a reboot would)" ;;
 		esac
-		[ -n "$m" ] && echo "$(date -d @$t '+%F %T') $m" >> $EVENTS
+		[ -n "$m" ] && echo "$(date -d @$t '+%F %T') $m" | tee -a $KEEP >> $EVENTS
 	done <<-EOF
 	$(kernel)
 	EOF
 	trim
 	state=$st
 
-	# below the OLT's (or the box's own -28 dBm) lower light threshold
-	w=$(awk -v p=$rx -v lo=$lo 'BEGIN { print (p > 0 && 100 * log(p / 1e6) / log(10) < lo) ? 1 : 0 }')
-	[ "$w" != "$weak" ] && { [ -n "$weak" ] && [ "$w" = 1 ] && ev "light is weak: $(dbm $rx)"; weak=$w; }
+	# below the OLT's (or the box's own -28 dBm) lower light threshold.
+	# Note: the BOSA reads about -40 dBm (100 nW) with no fibre at all, and a
+	# failed read gives nothing: neither is weak light, and counting them
+	# made the flag flap and log "light is weak" every few seconds.
+	if [ -n "$rxread" ]; then
+		w=$(awk -v p=$rx -v lo=$lo 'BEGIN { print (p >= 316 && 100 * log(p / 1e6) / log(10) < lo) ? 1 : 0 }')
+		[ "$w" != "$weak" ] && { [ -n "$weak" ] && [ "$w" = 1 ] && ev "light is weak: $(dbm $rx)"; weak=$w; }
+	fi
 
+	# Counters jump while the receiver locks on after boot or a LOS: that
+	# burst isn't line damage, so the first 30 s of O5 only move the base.
+	# After that, report at most once per 15 min, so steady errors can't
+	# push the other events out of the log.
 	e="$(cnt hec_uncorrectable) $(cnt bip_errors) $(cnt lof) $(cnt rx_crc_errors)"
-	[ -n "$errs" ] && [ "$e" != "$errs" ] && ev "line errors: uncorrectable HEC/BIP/LOF/CRC now $e (was $errs)"
-	errs=$e
+	now=$(date +%s)
+	if [ -z "$errs" ] || [ "$st" != 5 ] || [ $((now - o5at)) -lt 30 ]; then
+		errs=$e errat=$now
+	elif [ "$e" != "$errs" ] && [ $((now - errat)) -ge 900 ]; then
+		ev "line errors: uncorrectable HEC/BIP/LOF/CRC now $e (was $errs $(((now - errat) / 60)) min ago)"
+		errs=$e errat=$now
+	fi
 
 	w=$(ifstatus wan 2>/dev/null | jsonfilter -e @.up 2>/dev/null)
 	w=${w:-false}
@@ -280,8 +318,8 @@ while :; do
 
 	# PON on whenever the fibre has light (stock behaviour), LOS blinking
 	# when it has none; the ISP disabling the box (O7) counts as down.
-	# Router mode doesn't use the fibre: both stay off
-	if [ "$mode" = router ]; then
+	# Router and mesh access point modes don't use the fibre: both stay off
+	if [ "$mode" = router ] || [ "$mode" = ap ]; then
 		led "$LED_PON" off
 		led "$LED_LOS" off
 	elif [ $dark = 1 ] || [ "$st" = 7 ]; then
@@ -292,6 +330,9 @@ while :; do
 		led "$LED_LOS" off
 	fi
 	l3=$([ "$w" = true ] && [ "$mode" != bridge ] && ifstatus wan | jsonfilter -e @.l3_device)
+	# without the WAN, the USB tethering WAN (a phone) if it is up
+	[ -n "$l3" ] || [ "$mode" = bridge ] || [ "$(ifstatus usbwan 2>/dev/null | jsonfilter -e @.up)" != true ] ||
+		l3=$(ifstatus usbwan | jsonfilter -e @.l3_device)
 	[ -n "$l3" ] && led "$LED_NET" dev:$l3 || led "$LED_NET" off
 
 	if [ $((n % 30)) = 0 ]; then
@@ -321,6 +362,11 @@ while :; do
 		fi
 		pb=$b pf=$f
 	fi
+	# No RTC: at boot sysfixtime sets the clock to the newest file in /etc,
+	# and a power cut loses unsynced writes, so the Black once booted 17 h
+	# behind and stayed there until NTP (never, if the fibre stays down).
+	# Touching the event log every 30 min keeps that error under 30 min.
+	[ $((n % 900)) = 0 ] && touch $KEEP && sync $KEEP
 	n=$((n + 1))
 	sleep 2 &
 	wait $!

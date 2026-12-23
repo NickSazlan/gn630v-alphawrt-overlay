@@ -1,5 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
+# Copyright (C) 2026 Razman Zaidi
 # Build AlphaWRT for the Skyworth GN630V: Sirherobrine23's airoha OpenWrt
 # branch at a pinned commit plus patches/, on his airoha_all kernel (open
 # GPON stack, net/xpon) at a pinned commit plus kernel-patches/. Needs the
@@ -12,6 +13,13 @@
 #   *-squashfs-sysupgrade.bin        upgrade from AlphaWRT
 #   *-initramfs-kernel.bin           RAM boot over U-Boot TFTP (docs/INSTALL.md)
 set -eu
+
+cat >&2 <<'BANNER'
+AlphaWRT for the Skyworth GN630V: https://github.com/idiazraz/gn630v-alphawrt
+Just want the firmware? Official images, tested on hardware: https://github.com/idiazraz/gn630v-alphawrt/releases
+Building a fork? GPL-2.0 allows it. Keep the AlphaWRT name, credit and
+notices, and share the source with any image you share (see AGENTS.md).
+BANNER
 
 BASE=40dae2d99323675511c85f2830b36133158cf448
 # the OpenWrt main commit BASE sits on: names the build r<main>+<ours>-<main>
@@ -72,9 +80,9 @@ rm -rf files
 cp "$HERE/config/feeds.conf" feeds.conf
 ./scripts/feeds update -a
 mkdir -p feeds/packages/libs/giflib/patches
-cp "$HERE/giflib-990-target-is-linux.patch" feeds/packages/libs/giflib/patches/
+cp "$HERE/feed-patches/giflib-990-target-is-linux.patch" feeds/packages/libs/giflib/patches/
 mkdir -p feeds/telephony/net/baresip/patches
-cp "$HERE/baresip-990-plain-contact-user.patch" feeds/telephony/net/baresip/patches/
+cp "$HERE/feed-patches/baresip-990-plain-contact-user.patch" feeds/telephony/net/baresip/patches/
 # Note: on macOS the host glib2 tools don't link without libiconv named
 if [ "$(uname)" = Darwin ] && ! grep -q liconv feeds/packages/libs/glib2/Makefile; then
 	sed -i '/^MESON_HOST_ARGS += \$(COMP_ARGS)/a\

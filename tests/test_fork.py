@@ -1,5 +1,4 @@
-"""Fork-specific checks: overlay patch, PON UI fix, persistence and releases."""
-import json
+"""Fork-specific checks: overlay patch, USB, Pi-hole flash gravity, persistence and releases."""
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -10,45 +9,11 @@ def read(rel):
 
 
 def test_overlay_patch_is_present():
-    patch = read("patches/0020-gn630v-enlarge-overlay.patch")
+    patch = read("patches/0023-gn630v-enlarge-overlay.patch")
     assert 'label = "alphawrt_extra"' in patch
     assert "reg = <0x06dc0000 0x07000000>" in patch
     assert "a:data) echo alphawrt_extra ;;" in patch
     assert "b:data) echo alphawrt_extra ;;" in patch
-
-
-def test_simple_ui_uses_xpon_agent():
-    rpc = read("package/alphawrt-ui/root/www/alphawrt/lib/rpc.js")
-    assert "export async function ponStatus()" in rpc
-    assert "xpon.agent" in rpc
-    for page in ("home.js", "fibre.js", "setup.js"):
-        text = read("package/alphawrt-ui/root/www/alphawrt/pages/" + page)
-        assert "ponStatus" in text
-        assert "omci.agent" not in text
-
-
-def test_luci_pages_use_xpon_agent():
-    files = [
-        "package/luci-app-alphawrt/htdocs/luci-static/resources/view/alphawrt/fibre.js",
-        "package/luci-app-alphawrt/htdocs/luci-static/resources/view/status/include/15_pon.js",
-    ]
-    for path in files:
-        text = read(path)
-        assert "xpon.agent" in text
-        assert "object: 'omci.agent'" not in text
-        for method in ("ploam", "hw_status", "telemetry", "omci_status"):
-            assert "'" + method + "'" in text
-
-
-def test_acls_allow_xpon_agent():
-    for path in (
-        "package/alphawrt-ui/root/usr/share/rpcd/acl.d/alphawrt-ui.json",
-        "package/luci-app-alphawrt/root/usr/share/rpcd/acl.d/luci-app-alphawrt.json",
-    ):
-        acl = json.loads(read(path))
-        role = next(iter(acl.values()))
-        xpon = role["read"]["ubus"]["xpon.agent"]
-        assert set(xpon) == {"ploam", "hw_status", "telemetry", "status", "omci_status"}
 
 
 def test_pihole_gravity_lives_on_flash():
@@ -83,7 +48,7 @@ def test_release_workflow_exists():
 
 
 def test_usb_patch_and_kmods():
-    patch = read("patches/0021-gn630v-enable-usb.patch")
+    patch = read("patches/0024-gn630v-enable-usb.patch")
     assert "&usb0 {" in patch
     assert 'status = "okay";' in patch
     cfg = read("config/gn630v.config")
@@ -100,9 +65,15 @@ def test_usb_patch_and_kmods():
         assert f"CONFIG_PACKAGE_{pkg}=y" in cfg
 
 
+def test_homelab_installer_exists():
+    helper = read("tools/install-homelab-extras.sh")
+    assert "apk add --force-missing-repositories" in helper
+    assert "haproxy" in helper and "acme-acmesh" in helper
+
+
 def test_fork_docs_exist():
     notes = read("FORK-NOTES.md")
-    assert "0020-gn630v-enlarge-overlay.patch" in notes
+    assert "0023-gn630v-enlarge-overlay.patch" in notes
     assert "LAB-VALIDATION.md" in notes
     lab = read("docs/LAB-VALIDATION.md")
     assert "GN630V AX3000" in lab

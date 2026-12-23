@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Copyright (C) 2026 Razman Zaidi */
 /*
  * AlphaWRT Simple UI stylesheet source. ui/build.sh compiles it into
  * root/www/alphawrt/ui.css, keeping only the classes the pages use, so class
@@ -92,7 +94,9 @@
 .logo-b { fill: var(--color-primary); }
 .logo-t { stroke: var(--color-base-content); }
 
-.menu { --menu-active-bg: var(--color-primary); --menu-active-fg: var(--color-primary-content); }
+/* current page: a white row with a thin blue mark, not a filled pill */
+.menu { --menu-active-bg: var(--color-base-100); --menu-active-fg: var(--color-base-content); }
+.menu .menu-active { box-shadow: inset 2px 0 0 var(--color-primary); font-weight: 600; }
 
 /* fibre topology: the service lanes pulse along the path (lib/topology.js) */
 .aw-pulse { stroke-dasharray: 3 13; animation: aw-flow 1.2s linear infinite; }

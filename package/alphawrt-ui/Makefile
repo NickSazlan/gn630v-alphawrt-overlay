@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (C) 2026 Razman Zaidi
 #
 # AlphaWRT Simple UI: the everyday pages at http://<box>/, with LuCI kept as
 # Advanced at /cgi-bin/luci/. Static HTML, ES modules and one CSS file built
@@ -21,7 +23,7 @@ define Package/alphawrt-ui
   CATEGORY:=LuCI
   SUBMENU:=3. Applications
   TITLE:=AlphaWRT Simple UI
-  DEPENDS:=+luci-app-alphawrt +rpcd +uhttpd +uhttpd-mod-ubus
+  DEPENDS:=+luci-app-alphawrt +rpcd +uhttpd +uhttpd-mod-ubus +rpcd-mod-ucode +ucode-mod-fs +ucode-mod-ubus +ethtool-full
   PKGARCH:=all
 endef
 
@@ -47,7 +49,7 @@ endef
 
 define Package/alphawrt-ui/postinst
 #!/bin/sh
-[ -n "$${IPKG_INSTROOT}" ] || { cp /www/alphawrt/index.html /www/index.html; /etc/init.d/rpcd reload; }
+[ -n "$${IPKG_INSTROOT}" ] || { cp /www/alphawrt/index.html /www/index.html; /etc/init.d/rpcd reload; /etc/init.d/alphawrt-traffic enable; /etc/init.d/alphawrt-traffic restart; }
 endef
 
 $(eval $(call BuildPackage,alphawrt-ui))

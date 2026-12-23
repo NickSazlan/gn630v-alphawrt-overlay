@@ -1,0 +1,424 @@
+#!/usr/bin/ucode -S
+// SPDX-License-Identifier: GPL-2.0-only
+// Copyright (C) 2026 Razman Zaidi
+'use strict';
+
+/*
+ * One round of a mesh access point (AP mode): find the port toward the main
+ * router, keep the backup address 192.168.254.1 on this box's own side of it,
+ * report Wi-Fi clients and traffic to the main AlphaWRT box, and take the
+ * Wi-Fi names, password and hotspot block setting it answers with.
+ * Run every 10 s by /etc/init.d/alphawrt-mesh. Last result in /tmp/alphawrt-mesh-ap.json.
+ * Link: a cable to the main box (or an AP) wins; with none for 15 s the AP
+ * joins the 5 GHz backhaul (bhsta) with the credentials the main box handed
+ * out. STP on br-lan breaks the loop while both are up, bhsta losing.
+ * Firmware: when the main box offers its new image (the System page's
+ * "access points too"), mesh-fw fetches and checks it, and this box installs
+ * it, keeping its settings, once the main box says go.
+ * Other modes: one round at boot that sets the Wi-Fi defaults (802.11k/v) and,
+ * on a main box, the backhaul.
+ *
+ * Limit: the main box is the DHCP gateway. A plain router on top (Starlink's)
+ * with AlphaWRT boxes below it as APs only: each AP keeps its own settings.
+ * Limit: HTTPS without a pinned certificate, so a device on the LAN posing as
+ * the gateway could hand APs another Wi-Fi setting.
+ */
+
+import { readfile, writefile, popen, unlink, lsdir } from 'fs';
+import { connect } from 'ubus';
+import { cursor } from 'uci';
+import * as mesh from '/usr/share/alphawrt/mesh.uc';
+
+const STATE = '/tmp/alphawrt-mesh-ap.json', UPLINK = '/tmp/alphawrt-uplink', BACKUP = '192.168.254.1';
+const FWSTATE = '/tmp/alphawrt-mesh-fw.json', FWFILE = '/tmp/alphawrt-mesh-fw.bin';
+const WIRED = '/tmp/alphawrt-mesh-wired', LASTUP = '/tmp/alphawrt-mesh-lastup', BR = '/sys/class/net/br-lan/bridge';
+const ubus = connect(), c = cursor();
+const prev = json(readfile(STATE) || 'null');
+let wifi_changed = false;
+
+function done(st) {
+	if (wifi_changed) {
+		c.commit('wireless');
+		system('wifi reload >/dev/null 2>&1 &');
+	}
+	writefile(STATE, sprintf('%J', { ...st, time: time() }));
+	mesh.save_rates();
+	exit(0);
+}
+const sysw = (f, v) => trim(readfile(f) || '') == v || writefile(f, v);
+
+let mode = c.get('alphawrt', 'setup', 'mode');
+if (mode != 'ap') {
+	unlink(UPLINK);
+	system('nft delete table bridge alphawrt_ap 2>/dev/null; nft delete table bridge alphawrt_hold 2>/dev/null');
+	/* leaving AP mode: STP off again if this agent turned it on */
+	if (c.get('alphawrt', 'meshap', 'stp') == '1') {
+		c.foreach('network', 'device', s => { if (s.name == 'br-lan') { c.delete('network', s['.name'], 'stp'); c.delete('network', s['.name'], 'forward_delay'); } });
+		c.commit('network');
+		c.delete('alphawrt', 'meshap', 'stp');
+		c.commit('alphawrt');
+		sysw(BR + '/stp_state', '0');
+	}
+	let main = mode != 'bridge' && c.get('alphawrt', 'mesh', 'enabled') != '0';
+	let cr = main && mesh.bh_creds(c);
+	/* fast roaming (802.11r) once an access point is approved, unless turned off */
+	let ft = false;
+	c.foreach('alphawrt', 'meshpeer', s => { if (s.token) ft = true; });
+	ft = ft && main && c.get('alphawrt', 'mesh', 'ft') != '0';
+	wifi_changed = mesh.wifi_main(c, main, ft) | mesh.bh_bss(c, cr, main);
+	/* the guest network reaches the access points (same test as ft, without the setting) */
+	let peers = false;
+	c.foreach('alphawrt', 'meshpeer', s => { if (s.token) peers = true; });
+	if (mesh.guest_vlan(c, main && peers && !!c.get('network', 'guest'))) {
+		c.commit('network');
+		system('ubus call network reload');
+	}
+	if (!main && c.get('wireless', 'alphawrt_bh')) wifi_changed = mesh.ensure(c, 'wireless', 'alphawrt_bh', 'wifi-iface', { disabled: '1' }) || wifi_changed;
+	if (c.get('wireless', 'alphawrt_bhsta')) { c.delete('wireless', 'alphawrt_bhsta'); wifi_changed = true; }
+	done({ state: 'off' });
+}
+
+c.get('alphawrt', 'meshap') || c.set('alphawrt', 'meshap', 'meshap');
+
+/* just switched to AP mode: bounce the LAN ports 3 s so computers on them
+ * drop their old lease and ask the main box for a new address */
+let lan_ports = filter(lsdir('/sys/class/net/br-lan/brif') || [], p => !mesh.wifi_port(p) && !match(p, /^bh/));
+if (prev?.state == 'off') {
+	for (let p in lan_ports) system(`ip link set ${p} down`);
+	sleep(3000);
+	for (let p in lan_ports) system(`ip link set ${p} up`);
+}
+
+/* loop guard: STP on br-lan (persistent in uci, applied now), 4 s forward
+ * delay; the wireless link has the worst port priority so a cable wins */
+let brsec;
+c.foreach('network', 'device', s => { if (s.name == 'br-lan') brsec = s['.name']; });
+if (brsec && mesh.ensure(c, 'network', brsec, 'device', { stp: '1', forward_delay: '4' })) {
+	c.commit('network');
+	c.set('alphawrt', 'meshap', 'stp', '1');
+	c.commit('alphawrt');
+}
+sysw(BR + '/forward_delay', '400');
+/* the bridge keeps the box's base MAC: unpinned it takes its lowest port MAC,
+ * the backhaul station's once that joins, and its address moves under the LAN */
+let base = mesh.box_id();
+if (base && lc(trim(readfile('/sys/class/net/br-lan/address') || '')) != base)
+	system(`ip link set br-lan address ${base}`);
+sysw(BR + '/stp_state', '1');
+if (readfile('/sys/class/net/bhsta/brport/priority')) sysw('/sys/class/net/bhsta/brport/priority', '63');
+
+wifi_changed = mesh.wifi_main(c, false);
+
+/* the backup address answers only this box's own ports and Wi-Fi: ARP for it
+ * never crosses the uplink, so a chain of APs each keeps its own */
+function guard(port) {
+	let rules = port ? `
+		chain forward { type filter hook forward priority filter; policy accept;
+			ether type arp oifname "${port}" arp daddr ip ${BACKUP} drop
+			ether type arp iifname "${port}" arp daddr ip ${BACKUP} drop
+		}
+		chain input { type filter hook input priority filter; policy accept;
+			ether type arp iifname "${port}" arp daddr ip ${BACKUP} drop
+		}
+		chain output { type filter hook output priority filter; policy accept;
+			ether type arp oifname "${port}" arp saddr ip ${BACKUP} drop
+			ether type ip oifname "${port}" ip saddr ${BACKUP} drop
+		}` : '';
+	let f = '/tmp/alphawrt-ap.nft';
+	writefile(f, `table bridge alphawrt_ap\ndelete table bridge alphawrt_ap\ntable bridge alphawrt_ap {${rules}\n}\n`);
+	system(`nft -f ${f}`);
+}
+
+let up = mesh.uplink(ubus), port = up?.port, was = trim(readfile(UPLINK) || '');
+let wired = port && port != 'bhsta';
+
+/* cable first: the wireless link stays off while a cable reaches the gateway
+ * and for 15 s after it goes (from boot too); then back on (until the next
+ * cable). While that cable keeps (or regains) link the main box is more
+ * likely restarting than gone: a reboot takes 80-95 s and flaps the link,
+ * so wait 180 s after the gateway went, or both links come up when it's back.
+ * WIRED: <time the cable last reached the gateway> <port> <time it last had
+ * link> <its carrier_up_count then> */
+let wl = split(trim(readfile(WIRED) || ''), ' ');
+let lp = wired ? port : (match(wl[1] || '', /^[A-Za-z0-9_.-]+$/) ? wl[1] : '');
+let cup = lp ? trim(readfile(`/sys/class/net/${lp}/carrier_up_count`) || '') : '';
+let link = lp && (trim(readfile(`/sys/class/net/${lp}/carrier`) || '') == '1' || cup != (wl[3] || ''));
+let tw = wired || !wl[0] ? time() : +wl[0], ts = link ? time() : +(wl[2] || 0);
+writefile(WIRED, `${tw} ${lp} ${ts} ${cup}`);
+let sta = c.get_all('wireless', 'alphawrt_bhsta');
+/* a cable plugged in while the wireless link is up. STP can't catch that
+ * loop (the GN630V's switch never hands BPDUs to the CPU), and the gateway
+ * shows on the new port only in its 4 s of learning, so both links used to
+ * forward: a broadcast storm. So a LAN port that gets link while bhsta is up
+ * is held (nft: nothing forwarded through it) and watched for frames from
+ * the boxes behind the wireless link (the bridge's entries on bhsta). Any
+ * seen: it reaches the main box, the wireless link goes off and the hold
+ * ends once bhsta is gone. None in 12 s: a device of this box's own, let go.
+ * The link watcher (init script) runs a round as the link comes up, well
+ * inside the 8 s before the port forwards. */
+const HOLD = '/tmp/alphawrt-mesh-hold.json';
+function hold_counts() {
+	let cnt = {};
+	for (let l in split(popen('nft list chain bridge alphawrt_hold watch 2>/dev/null')?.read('all') || '', '\n')) {
+		let m = match(l, /iifname "([^"]+)" ether saddr @up counter packets ([0-9]+)/);
+		if (m) cnt[m[1]] = +m[2];
+	}
+	return cnt;
+}
+function hold_table(ports) {
+	let t = 'table bridge alphawrt_hold\ndelete table bridge alphawrt_hold\n';
+	if (length(ports)) {
+		let set = join(', ', map(ports, p => `"${p}"`)), rules = '';
+		for (let p in ports) rules += `\n\t\tiifname "${p}" ether saddr @up counter`;
+		t += `table bridge alphawrt_hold {
+	set up { type ether_addr; }
+	chain watch { type filter hook prerouting priority -200; policy accept;${rules}
+	}
+	chain block { type filter hook forward priority -200; policy accept;
+		iifname { ${set} } drop
+		oifname { ${set} } drop
+	}
+}
+`;
+	}
+	writefile('/tmp/alphawrt-hold.nft', t);
+	system('nft -f /tmp/alphawrt-hold.nft');
+}
+function hold(live, gw) {
+	let h = json(readfile(HOLD) || 'null') || {}, seen = h.seen || {}, held = h.held || {}, found = null;
+	for (let p in lan_ports) {
+		if (!match(p, /^[A-Za-z0-9_.-]+$/)) continue;
+		let cup = trim(readfile(`/sys/class/net/${p}/carrier_up_count`) || '');
+		if (live && seen[p] != null && cup != seen[p] && !held[p] && trim(readfile(`/sys/class/net/${p}/carrier`) || '') == '1')
+			held[p] = time();
+		seen[p] = cup;
+	}
+	if (!live) held = {};
+	let ports = sort(keys(held)), key = join(' ', ports);
+	if (key != (h.key || '')) hold_table(ports);
+	if (length(ports)) {
+		/* this box's own frames count too: its broadcasts leave by bhsta and
+		 * come back on a port that reaches the main box */
+		let macs = map(filter(mesh.fdb('br-lan'), e => e.port == 'bhsta' && !e.local), e => e.mac);
+		for (let d in [ 'br-lan', 'bhsta' ]) {
+			let m = lc(trim(readfile(`/sys/class/net/${d}/address`) || ''));
+			if (match(m, /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/)) push(macs, m);
+		}
+		system(`nft add element bridge alphawrt_hold up { ${join(', ', uniq(macs))} }`);
+		/* a new port learns 4 s after link: probe up to 14 s, a broadcast ARP
+		 * for the gateway each second (flushed first, so it isn't unicast) */
+		for (let i = 0; i <= 14 && !found; i++) {
+			let cnt = hold_counts();
+			for (let p in ports) if (cnt[p] > 0) found = p;
+			if (found || i == 14) break;
+			if (gw) system(`ip neigh flush to ${gw} dev br-lan; ping -c 1 -W 1 ${gw} >/dev/null 2>&1 &`);
+			sleep(1000);
+		}
+		/* none came: a device of this box's own */
+		if (!found) { held = {}; key = ''; hold_table([]); }
+	}
+	writefile(HOLD, sprintf('%J', { seen, held, key }));
+	return found;
+}
+let found = hold(sta?.disabled == '0' || !!readfile('/sys/class/net/bhsta/ifindex'), up?.gw);
+let sta_on = !wired && !found && time() - tw > (time() - ts < 30 ? 180 : 15);
+if (sta && sta.encryption != 'wps')
+	wifi_changed = mesh.bh_sta(c, sta, sta_on) || wifi_changed;
+
+if ((port || '') != was) {
+	guard(port);
+	port ? writefile(UPLINK, port) : unlink(UPLINK);
+	/* the hotspot block skips the uplink port in AP mode */
+	system('/usr/libexec/alphawrt/antitether apply >/dev/null 2>&1');
+}
+/* the AP's own backhaul BSS only while it has a way up, so two wireless APs
+ * never hang off each other with no way to the main box; the same wait as
+ * the wireless link, so a main box restart doesn't restart this box's Wi-Fi,
+ * and only after a minute with no way up at all: a new wireless link takes
+ * ~10 s past joining (STP) before the gateway shows on it, so a quicker rule
+ * restarted the Wi-Fi twice more per switch */
+if (port) writefile(LASTUP, `${time()}`);
+if (c.get('wireless', 'alphawrt_bh') && !port && time() - +(readfile(LASTUP) || 0) > 60 && sta_on)
+	wifi_changed = mesh.ensure(c, 'wireless', 'alphawrt_bh', 'wifi-iface', { disabled: '1' }) || wifi_changed;
+if (!up?.gw) done({ state: 'nogw', port });
+
+let token = c.get('alphawrt', 'meshap', 'token');
+if (!match(token || '', /^[0-9a-f]{32}$/)) {
+	token = mesh.rand_hex(16);
+	c.set('alphawrt', 'meshap', 'token', token);
+	c.commit('alphawrt');
+}
+
+let id = mesh.box_id(), board = ubus.call('system', 'board') || {}, lan = ubus.call('network.interface.lan', 'status') || {};
+let down = [];
+for (let e in mesh.fdb('br-lan'))
+	if (!e.local && e.port && e.port != port && !mesh.wifi_port(e.port) && length(down) < 64) push(down, e.mac);
+let ups = mesh.stats(port || 'br-lan');
+
+let report = {
+	id, token,
+	/* the name Quick Setup gave it (AlphaWRT-<model>-<MAC4>), as the main router lists it */
+	name: c.get('network', 'lan', 'hostname') || board.hostname || trim(readfile('/proc/sys/kernel/hostname') || ''), model: board.model, fw: board.release?.version,
+	ip: lan['ipv4-address']?.[0]?.address,
+	port, speed: wired ? mesh.speed(port) : null,
+	link: port == 'bhsta' ? 'wireless' : port ? 'cable' : null,
+	signal: port == 'bhsta' ? ubus.call('iwinfo', 'info', { device: 'bhsta' })?.signal : null,
+	pair: mesh.pair_left() > 0,
+	nopass: !!match(readfile('/etc/shadow') || '', /^root::/),
+	nr: mesh.nr_own(ubus),
+	rate: mesh.rate('up:' + (port || ''), ups.rx, ups.tx),
+	uptime: (ubus.call('system', 'info') || {}).uptime,
+	clients: slice(mesh.clients(ubus), 0, 128),
+	down,
+	/* a finished link speed test (mesh-speed), sent until the main box answers */
+	speedtest: json(readfile('/tmp/alphawrt-mesh-speed.json') || 'null'),
+	/* how fetching the offered firmware went (mesh-fw) */
+	fwget: json(readfile(FWSTATE) || 'null')
+};
+let body = '/tmp/alphawrt-mesh-report.json';
+writefile(body, sprintf('%J', report));
+
+let reply, gwurl;
+for (let u in [ `https://${up.gw}`, `http://${up.gw}` ]) {
+	let p = popen(`uclient-fetch -q -T 5 --no-check-certificate -O - --post-file=${body} '${u}/cgi-bin/alphawrt-mesh' 2>/dev/null`);
+	reply = json(p.read('all') || 'null');
+	p.close();
+	gwurl = u;
+	if (reply) break;
+}
+unlink(body);
+if (type(reply) != 'object') done({ state: 'none', gw: up.gw, port });
+if (reply.state != 'ok') done({ state: reply.state, gw: up.gw, port });
+if (report.speedtest) unlink('/tmp/alphawrt-mesh-speed.json');
+/* the main box asks for a link speed test: run it apart, it takes ~12 s */
+let spd = reply.speedtest?.port;
+if (type(spd) == 'int' && spd > 1024 && spd < 65536 && system("pgrep -f '[m]esh-speed' >/dev/null") != 0)
+	system(`/usr/libexec/alphawrt/mesh-speed ${up.gw} ${spd} </dev/null >/dev/null 2>&1 &`);
+
+/* the main box's new firmware: fetch and check it apart (mesh-fw), install
+ * it when the main box says go; an offer withdrawn frees the memory */
+let fw = reply.fw, fst = report.fwget;
+if (type(fw) == 'object' && match(fw.id || '', /^[0-9a-f]{16}$/) && match(fw.sha256 || '', /^[0-9a-f]{64}$/) &&
+    match(fw.path || '', /^\/cgi-bin\/alphawrt-mesh\?fw=[0-9a-f]{16}$/)) {
+	if (fst?.id != fw.id && system("pgrep -f '[m]esh-fw' >/dev/null") != 0)
+		system(`/usr/libexec/alphawrt/mesh-fw '${gwurl}${fw.path}' ${fw.sha256} ${fw.id} </dev/null >/dev/null 2>&1 &`);
+	else if (fw.go === true && fst?.id == fw.id && fst.state == 'ready') {
+		writefile(FWSTATE, sprintf('%J', { id: fw.id, state: 'installing' }));
+		system('logger -t alphawrt-mesh "installing the firmware from the main box"');
+		/* after the next check-in, so the main box hears "installing" */
+		system(`(sleep 15; exec /sbin/sysupgrade ${FWFILE}) </dev/null >/dev/null 2>&1 &`);
+	}
+}
+else if (fst && fst.state != 'installing' && system("pgrep -f '[m]esh-fw' >/dev/null") != 0) {
+	unlink(FWFILE);
+	unlink(FWSTATE);
+}
+
+/* the backhaul: link to it when the cable goes, and offer it to the next box */
+let bh = reply.backhaul;
+if (type(bh) == 'object' && match(bh.key || '', /^[0-9a-f]{32}$/) && match(bh.ssid || '', /^[A-Za-z0-9-]{1,32}$/)) {
+	let s = c.get_all('wireless', 'alphawrt_bhsta');
+	if (!s || s.ssid != bh.ssid || s.key != bh.key || s.encryption == 'wps')
+		wifi_changed = mesh.bh_sta(c, bh, sta_on) || wifi_changed;
+	wifi_changed = mesh.bh_bss(c, bh, true) || wifi_changed;
+}
+if (type(reply.nr) == 'array') mesh.nr_set(ubus, filter(slice(reply.nr, 0, 64), mesh.nr_ok));
+
+/* a box joined with no password of its own (WPS on a fresh box) takes the
+ * main box's, so it isn't left open on the LAN */
+let shadow = readfile('/etc/shadow') || '';
+if (match(reply.root || '', /^\$[0-9a-z]+\$[A-Za-z0-9.\/$=+-]{8,200}$/) && match(shadow, /^root::/))
+	writefile('/etc/shadow', replace(shadow, /^root::/, `root:${reply.root}:`));
+
+/* the main box's Wi-Fi, matched by band */
+let changed = false, wifi = reply.wifi || {};
+c.foreach('wireless', 'wifi-iface', s => {
+	if (s['.name'] == 'alphawrt_bh' || match(s['.name'], /^extra[1-4]_(2g|5g)$/) || s.mode != 'ap' || s.network != 'lan' && !(type(s.network) == 'array' && index(s.network, 'lan') >= 0)) return;
+	let w = wifi[c.get('wireless', s.device, 'band')];
+	if (!w) return;
+	for (let o in [ 'ssid', 'key', 'encryption', 'disabled', 'ieee80211r' ]) {
+		let v = w[o] == null ? null : `${w[o]}`;
+		if ((s[o] ?? null) == v) continue;
+		v == null ? c.delete('wireless', s['.name'], o) : c.set('wireless', s['.name'], o, v);
+		changed = true;
+	}
+});
+/* the main box's extra Wi-Fi names, same section names; none it doesn't have */
+if (type(reply.extras) == 'object') {
+	let radio = {}, sv = v => type(v) == 'string' && length(v) <= 64 ? v : null;
+	c.foreach('wireless', 'wifi-device', d => { radio[d.band] ??= d['.name']; });
+	for (let n, w in reply.extras) {
+		let band = match(n, /^extra[1-4]_(2g|5g)$/)?.[1];
+		if (!band || !radio[band] || type(w) != 'object' || !sv(w.ssid) || length(w.ssid) > 32) continue;
+		changed = mesh.ensure(c, 'wireless', n, 'wifi-iface', { device: radio[band], mode: 'ap', network: 'lan', ssid: w.ssid,
+			key: sv(w.key), encryption: sv(w.encryption), disabled: w.disabled == '1' ? '1' : null, ieee80211r: w.ieee80211r == '1' ? '1' : null }) || changed;
+	}
+	let gone = [];
+	c.foreach('wireless', 'wifi-iface', s => { if (match(s['.name'], /^extra[1-4]_(2g|5g)$/) && !reply.extras[s['.name']]) push(gone, s['.name']); });
+	for (let n in gone) { c.delete('wireless', n); changed = true; }
+}
+/* the main box's guest Wi-Fi: same names, on a guest bridge whose only
+ * other port is the guest VLAN to the main box (no address, no DHCP here).
+ * guest null: the main box has none, so none here; absent: an older main box */
+if ('guest' in reply) {
+	let g = type(reply.guest) == 'object' && type(reply.guest.wifi) == 'object' ? reply.guest.wifi : null;
+	let radio = {}, sv = v => type(v) == 'string' && length(v) <= 64 ? v : null, nch = false;
+	c.foreach('wireless', 'wifi-device', d => { radio[d.band] ??= d['.name']; });
+	if (g) {
+		nch = mesh.ensure(c, 'network', 'guest_dev', 'device', { type: 'bridge', name: 'br-guest' }) | 
+			mesh.ensure(c, 'network', 'guest', 'interface', { proto: 'none', device: 'br-guest', ipaddr: null, netmask: null });
+		nch = mesh.guest_vlan(c, true) || nch;
+	}
+	else {
+		nch = mesh.guest_vlan(c, false);
+		for (let s in [ 'guest', 'guest_dev' ]) if (c.get('network', s)) { c.delete('network', s); nch = true; }
+	}
+	for (let band in [ '2g', '5g' ]) {
+		let n = `guest_${band}`, w = g?.[band];
+		if (type(w) == 'object' && radio[band] && sv(w.ssid) && length(w.ssid) <= 32)
+			changed = mesh.ensure(c, 'wireless', n, 'wifi-iface', { device: radio[band], mode: 'ap', network: 'guest', ssid: w.ssid,
+				key: sv(w.key), encryption: sv(w.encryption), isolate: '1', ieee80211k: '1', bss_transition: '1',
+				disabled: w.disabled == '1' ? '1' : null }) || changed;
+		else if (c.get('wireless', n)) { c.delete('wireless', n); changed = true; }
+	}
+	if (nch) {
+		c.commit('network');
+		system('ubus call network reload');
+	}
+}
+wifi_changed ||= changed;
+/* the main box's time zone; absent: an older main box */
+let tz = reply.tz, tzv = v => v == null || type(v) == 'string' && length(v) <= 64 && match(v, /^[A-Za-z0-9 _\/+:<>,.-]*$/);
+if (type(tz) == 'object' && tzv(tz.zonename) && tzv(tz.timezone)) {
+	let sys;
+	c.foreach('system', 'system', s => { sys ??= s['.name']; });
+	let tch = false;
+	if (sys) for (let o in [ 'zonename', 'timezone' ]) {
+		if ((c.get('system', sys, o) ?? null) == (tz[o] ?? null)) continue;
+		tz[o] == null ? c.delete('system', sys, o) : c.set('system', sys, o, tz[o]);
+		tch = true;
+	}
+	if (tch) {
+		c.commit('system');
+		system('/etc/init.d/system reload >/dev/null 2>&1');
+	}
+}
+/* the clock: the main box first, the pool after it (the main box only
+ * answers once it has the time itself) */
+if (match(up.gw || '', /^[0-9.]+$/) && c.get('system', 'ntp')) {
+	let srv = c.get('system', 'ntp', 'server') ?? [];
+	if (type(srv) != 'array') srv = [ srv ];
+	if (srv[0] != up.gw) {
+		c.set('system', 'ntp', 'server', [ up.gw, ...filter(srv, x => x != up.gw && !match(x, /^[0-9.]+$/)) ]);
+		c.commit('system');
+		system('/etc/init.d/sysntpd restart >/dev/null 2>&1');
+	}
+}
+let at = reply.antitether ? '1' : '0';
+if (c.get('alphawrt', 'antitether', 'enabled') != at) {
+	c.get('alphawrt', 'antitether') || c.set('alphawrt', 'antitether', 'antitether');
+	c.set('alphawrt', 'antitether', 'enabled', at);
+	c.commit('alphawrt');
+	system('/usr/libexec/alphawrt/antitether apply >/dev/null 2>&1');
+}
+done({ state: 'ok', gw: up.gw, port, main: reply.name, synced: changed });

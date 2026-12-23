@@ -1,8 +1,14 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (C) 2026 Razman Zaidi
+# Copyright (C) 2026 Ken Marfilla
 # rpcd backend for the AlphaWRT Quick Setup.
 #   presets         ISP and ONT-model presets (/usr/share/alphawrt/*.json)
 #   stock_identity  the GPON identity the stock firmware saved in its
 #                   "romfile" (gzip XML), so a unit the ISP registered keeps it
+#   stock_wan       the Internet connection in the stock romfile: proto
+#                   (dhcp, static or pppoe) and VLAN, so Quick Setup can
+#                   offer the provider's own settings first
 #   banks           what each flash bank holds, which one runs and which one
 #                   U-Boot boots next (alphawrt-bootbank)
 #   set_bank        {"bank": "a"|"b"}: boot that bank from the next boot
@@ -13,11 +19,20 @@
 #                   came from (never the serial itself: pages poll this)
 #   set_identity    {serial, password, ...}: write and apply the GPON
 #                   identity at once (before the fibre goes in)
+#   hb_clients      half-bridge: the devices that asked for an address on the
+#                   router port (MAC, name, last seen), the picked router and
+#                   the address it gets
+#   hb_apply        rewrite the half-bridge DHCP after alphawrt.setup.hb_router
+#                   changed (only that MAC gets the address; empty: first to ask)
 #   line            line counters, the OLT's SD/SF and light thresholds,
 #                   24 h history and events (alphawrt-linemon)
 #   cpu             {"cpu": [[busy, total], ...]} in jiffies from /proc/stat:
 #                   index 0 all cores, then one per core; busy = total - idle
 #                   - iowait. Callers diff two samples. Shared with the Simple UI.
+#   tether          the phone or USB modem sharing its Internet over USB:
+#                   "device" (its netdev, which usbwan uses), "kind"
+#                   (iphone|android|usb), "product"; "supported" when the
+#                   image has a USB tethering driver
 
 . /lib/functions.sh
 . /usr/share/libubox/jshn.sh
@@ -49,8 +64,13 @@ stock_identity() {
 		# Version RP0201 and OMCCVersion A0 are not what goes on the wire):
 		# vendor CWTC, model GN630V, hardware CW1.0, OMCC 150. TM's Nokia OLT
 		# provisions nothing when they differ. The serial is the box's own.
+		# The GN630E's stock firmware has the same layout: ModelName GN630E,
+		# CustomerHWVersion CW1.0, so its equipment ID is its own model.
 		json_add_string vendor_id CWTC
-		json_add_string equipment_id GN630V
+		case "$(cat /tmp/sysinfo/board_name 2>/dev/null)" in
+		*gn630e) json_add_string equipment_id GN630E ;;
+		*) json_add_string equipment_id GN630V ;;
+		esac
 		json_add_string hardware_version CW1.0
 		# installing AlphaWRT from the stock web UI records "AlphaWRT" as that
 		# slot's version: report the stock version for both slots instead
@@ -66,6 +86,50 @@ stock_identity() {
 		json_add_string error "no stock configuration found"
 	fi
 	rm -f "$XML"
+	json_dump
+}
+
+# stock_wan_xml <romfile.xml>: "<proto> <vlan>" of the stock Internet
+# connection: the first active <Wan> entry whose ServiceList includes
+# INTERNET, preferring a routed one. ISP is 0 DHCP, 1 static, 2 PPPoE,
+# 3 bridge; the VLAN counts only when VLANMode is TAG.
+stock_wan_xml() {
+	awk '
+		function attr(name,   i, v) {
+			if (!(i = index($0, " " name "=\""))) return ""
+			v = substr($0, i + length(name) + 3); return substr(v, 1, index(v, "\"") - 1)
+		}
+		index($0, "<Wan>") { f = 1 }
+		index($0, "</Wan>") { f = 0 }
+		f && $0 ~ /<Entry[0-9]* / && attr("Active") == "Yes" && attr("ServiceList") ~ /INTERNET/ {
+			isp = attr("ISP")
+			proto = isp == "2" ? "pppoe" : isp == "1" ? "static" : isp == "0" ? "dhcp" : ""
+			vlan = attr("VLANMode") == "TAG" ? attr("VLANID") + 0 : 0
+			if (proto == "") next
+			if (attr("WanMode") == "Route") { print proto, vlan; done = 1; exit }
+			if (!other) other = proto " " vlan
+		}
+		END { if (!done && other) print other }' "$1"
+}
+
+stock_wan() {
+	local mtdnum xml r
+
+	json_init
+	mtdnum=$(find_mtd_index romfile)
+	xml=/tmp/alphawrt-romfile-wan.xml
+	if [ -n "$mtdnum" ] && zcat "/dev/mtd$mtdnum" > "$xml" 2>/dev/null; then
+		r=$(stock_wan_xml "$xml")
+		if [ -n "$r" ]; then
+			json_add_string proto "${r%% *}"
+			json_add_int vlan "${r##* }"
+		else
+			json_add_string error "no Internet connection in the stock configuration"
+		fi
+	else
+		json_add_string error "no stock configuration found"
+	fi
+	rm -f "$xml"
 	json_dump
 }
 
@@ -188,6 +252,57 @@ set_identity() {
 }
 
 # file -> JSON array of its lines
+# "mac name lease_until" per device that asked on port $1, newest last: dnsmasq's
+# log (DISCOVER, REQUEST, ACK; a name only comes with an ACK) and its leases
+hb_seen() {
+	{
+		logread 2>/dev/null | awk -v want="($1)" '
+			{
+				for (i = 1; i <= NF; i++)
+					if (substr($i, 1, 4) == "DHCP" && substr($i, length($i) - length(want) + 1) == want) break
+				if (i > NF) next
+				mac = ""; name = ""
+				for (j = i + 1; j <= NF; j++)
+					if ($j ~ /^[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]$/) { mac = $j; name = $(j + 1); break }
+				if (mac == "") next
+				if (substr($i, 1, 7) != "DHCPACK") name = ""
+				print mac, (name == "" ? "-" : name), "log"
+			}'
+		[ -s /tmp/alphawrt-halfbridge ] && awk -v a="$(cat /tmp/alphawrt-halfbridge)" '$3 == a { print $2, $4, $1 }' /tmp/dhcp.leases 2>/dev/null
+	} | awk '
+		{ if (!($1 in o)) { o[$1] = ++c; m[c] = $1 }
+		  if ($2 != "-" && $2 != "*") n[$1] = $2
+		  if ($3 != "log") t[$1] = $3 }
+		END { for (k = 1; k <= c; k++) { x = m[k]; print x, ((x in n) ? n[x] : "-"), ((x in t) ? t[x] : 0) } }'
+}
+
+hb_clients() {
+	local port=$(uci -q get network.halfbridge.device) mac name t f=/tmp/alphawrt-hb-seen
+	[ -n "$port" ] && hb_seen "$port" > $f || : > $f
+	json_init
+	json_add_string port "$port"
+	json_add_string router "$(uci -q get alphawrt.setup.hb_router)"
+	json_add_string address "$(cat /tmp/alphawrt-halfbridge 2>/dev/null)"
+	json_add_array clients
+	while read -r mac name t; do
+		json_add_object
+		json_add_string mac "$mac"
+		[ "$name" = - ] || json_add_string name "$name"
+		json_add_int lease_until "$t"
+		json_close_object
+	done < $f
+	rm -f $f
+	json_close_array
+	json_dump
+}
+
+hb_apply() {
+	ACTION=dhcp INTERFACE=halfbridge sh /etc/hotplug.d/iface/32-alphawrt-halfbridge >/dev/null 2>&1
+	json_init
+	json_add_boolean ok 1
+	json_dump
+}
+
 json_lines() {
 	[ -f "$1" ] && awk '{ gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); printf "%s\"%s\"", (NR > 1 ? "," : ""), $0 }' "$1"
 }
@@ -205,9 +320,34 @@ cpu() {
 		END { print "] }" }' /proc/stat
 }
 
+tether() {
+	local n drv kind dev product
+
+	json_init
+	for n in /sys/class/net/*; do
+		drv=$(basename "$(readlink "$n/device/driver" 2>/dev/null)")
+		case "$drv" in
+		ipheth) kind=iphone ;;
+		rndis_host|cdc_ncm) kind=android ;;
+		cdc_ether) kind=usb ;;
+		*) continue ;;
+		esac
+		dev=${n##*/}
+		# $n/device is the USB interface: the product name is on its parent
+		product=$(cat "$n/device/../product" 2>/dev/null)
+		break
+	done
+	json_add_boolean supported "$(ls -d /sys/bus/usb/drivers/ipheth /sys/bus/usb/drivers/rndis_host \
+		/sys/bus/usb/drivers/cdc_ncm 2>/dev/null | grep -q . && echo 1 || echo 0)"
+	json_add_string device "$dev"
+	json_add_string kind "$kind"
+	json_add_string product "$product"
+	json_dump
+}
+
 case "$1" in
 list)
-	echo '{ "presets": {}, "stock_identity": {}, "banks": {}, "set_bank": { "bank": "a" }, "wan_mode": {}, "set_wan_mode": { "mode": "fibre" }, "pon_info": {}, "line": {}, "cpu": {},
+	echo '{ "presets": {}, "stock_identity": {}, "stock_wan": {}, "banks": {}, "set_bank": { "bank": "a" }, "wan_mode": {}, "set_wan_mode": { "mode": "fibre" }, "pon_info": {}, "line": {}, "cpu": {}, "tether": {}, "hb_clients": {}, "hb_apply": {},
 		"set_identity": { "serial": "", "password": "", "equipment_id": "", "hardware_version": "",
 			"software_version_0": "", "software_version_1": "", "omcc_version": "",
 			"traffic_management_option": "", "olt_profile": "" } }'
@@ -221,13 +361,16 @@ call)
 	stock_identity)
 		stock_identity
 		;;
+	stock_wan)
+		stock_wan
+		;;
 	banks)
 		banks
 		;;
 	set_bank)
 		set_bank
 		;;
-	pon_info|set_identity|line|cpu|wan_mode|set_wan_mode)
+	pon_info|set_identity|line|cpu|wan_mode|set_wan_mode|tether|hb_clients|hb_apply)
 		$2
 		;;
 	esac

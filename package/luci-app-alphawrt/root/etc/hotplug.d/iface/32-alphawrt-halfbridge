@@ -1,8 +1,10 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (C) 2026 Razman Zaidi
 # Half-bridge mode (Quick Setup "Fibre + your router"): the box dials PPPoE
 # and gives the public IPv4 address to one router on the half-bridge port.
 #
-# On each wan ifup/ifupdate, with the PPPoE address P:
+# On each wan ifup/ifupdate (and halfbridge ifup), with the PPPoE address P:
 #  - P leaves pppoe-wan, so packets to P are forwarded to the router instead
 #    of being taken by the box. The default route stays on pppoe-wan.
 #  - The port gets the gateway address G/32 and a route to P/32. DHCP offers
@@ -14,17 +16,45 @@
 #    pick a private source). The router's flows pass without NAT, so the
 #    flowtable can put them in the PPE.
 #  - When P changes, the port goes down for 3 s so the router asks again.
+#  - 192.168.100.1 (the ONT address) answers on the port too: a router with
+#    an alias in 192.168.100.0/24 on its WAN asks for it there. Connections
+#    that come in on the port are answered through the router (mark 0x8a,
+#    table 138), not through br-lan, which has no port in this mode;
+#    replies to 192.168.100.0/24 (a laptop on the port) go straight out.
 # Limit: G is someone else's address in P's subnet; the box and the router
 # can't reach that one host.
 
-[ "$INTERFACE" = wan ] || exit 0
-[ "$(uci -q get alphawrt.setup.mode)" = halfbridge ] || exit 0
-port=$(uci -q get network.halfbridge.device)
-[ -n "$port" ] || exit 0
-
-. /lib/functions/network.sh
+# halfbridge comes up when the mode is saved, with PPPoE maybe already up:
+# that runs the same handover, which an ifup of wan alone would wait for
+case "$INTERFACE" in
+wan) ;;
+# ACTION=dhcp (rpcd hb_apply): rewrite only the DHCP side, after the router
+# was picked in Quick Setup
+halfbridge) [ "$ACTION" = ifup ] || [ "$ACTION" = dhcp ] || exit 0 ;;
+*) exit 0 ;;
+esac
 state=/tmp/alphawrt-halfbridge
 conf=alphawrt-halfbridge.conf
+port=$(uci -q get network.halfbridge.device)
+if [ "$(uci -q get alphawrt.setup.mode)" != halfbridge ] || [ -z "$port" ]; then
+	# the mode was left (bridge, router...): undo on the old port, once, only
+	# what an earlier ifup added there; the new mode may use that port
+	[ -s $state.port ] || exit 0
+	read -r port G < $state.port
+	rm -f $state.port
+	nft delete table inet alphawrt_hb 2>/dev/null
+	ip rule del fwmark 0x8a lookup 138 2>/dev/null
+	ip route flush table 138 2>/dev/null
+	ip addr del "$G/32" dev "$port" 2>/dev/null
+	ip addr del 192.168.100.1/32 dev "$port" 2>/dev/null
+	[ -s $state ] && ip route del "$(cat $state)/32" dev "$port" 2>/dev/null
+	echo 0 > /proc/sys/net/ipv4/conf/$port/proxy_arp
+	rm -f $state /tmp/dnsmasq*.d/$conf
+	/etc/init.d/dnsmasq restart
+	exit 0
+fi
+
+. /lib/functions/network.sh
 
 ip2n() { local IFS=.; set -- $1; echo $(( ($1 << 24) | ($2 << 16) | ($3 << 8) | $4 )); }
 n2ip() { echo $(( $1 >> 24 & 255 )).$(( $1 >> 16 & 255 )).$(( $1 >> 8 & 255 )).$(( $1 & 255 )); }
@@ -45,10 +75,42 @@ halfbridge_net() {
 	echo "$(n2ip $g) $(n2ip $(( ~host & 0xffffffff )))"
 }
 
+# The DHCP side for P (mask, dns set). With the router picked in Quick Setup
+# (alphawrt.setup.hb_router, its MAC) only that device gets P, so a laptop on
+# the same port or switch never takes it. Without one, first to ask gets it,
+# for 2 minutes at a time so a device that left frees it soon.
+# With a router picked, any other device on the port (a laptop) gets a
+# management address, 192.168.100.100-199 with no gateway or DNS, so the box
+# stays reachable at 192.168.100.1 without the router. Only then: with both
+# ranges and no pick, the first device could get the wrong one.
+halfbridge_dhcp() {
+	local d mac=$(uci -q get alphawrt.setup.hb_router | tr A-F a-f)
+	echo "$mac" | grep -qE '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || mac=
+	for d in /tmp/dnsmasq*.d; do
+		[ -d "$d" ] || continue
+		{
+			if [ -n "$mac" ]; then
+				echo "dhcp-range=set:halfbridge,$P,static,$mask,10m"
+				echo "dhcp-host=$mac,$P"
+				echo "dhcp-range=tag:$port,set:hbmgmt,192.168.100.100,192.168.100.199,255.255.255.0,10m"
+				echo "dhcp-option=tag:hbmgmt,option:router"
+				echo "dhcp-option=tag:hbmgmt,option:dns-server"
+			else
+				echo "dhcp-range=set:halfbridge,$P,$P,$mask,2m"
+			fi
+			echo "dhcp-option=tag:halfbridge,option:mtu,1492"
+			[ -n "$dns" ] && echo "dhcp-option=tag:halfbridge,option:dns-server,$(echo $dns | tr ' ' ,)"
+		} > "$d/$conf"
+	done
+	/etc/init.d/dnsmasq restart
+}
+
 halfbridge_stop() {
 	nft delete table inet alphawrt_hb 2>/dev/null
 	rm -f /tmp/dnsmasq*.d/$conf
 	ip -4 addr flush dev "$port" 2>/dev/null
+	ip rule del fwmark 0x8a lookup 138 2>/dev/null
+	ip route flush table 138 2>/dev/null
 	# the state file stays, so a new address after a redial restarts the port
 	[ -s $state ] && ip route del "$(cat $state)/32" dev "$port" 2>/dev/null
 	/etc/init.d/dnsmasq restart
@@ -68,9 +130,14 @@ ifup|ifupdate)
 	[ -n "$old" ] && [ "$old" != "$P" ] && ip route del "$old/32" dev "$port" 2>/dev/null
 	ip -4 addr flush dev "$port"
 	ip addr add "$G/32" dev "$port"
+	ip addr add 192.168.100.1/32 dev "$port"
 	ip route replace "$P/32" dev "$port"
+	ip route replace default via "$P" dev "$port" onlink table 138
+	ip route replace 192.168.100.0/24 dev "$port" table 138
+	ip rule show | grep -q "fwmark 0x8a lookup 138" || ip rule add fwmark 0x8a lookup 138 priority 138
 	echo 1 > /proc/sys/net/ipv4/conf/$port/proxy_arp
 	echo "$P" > $state
+	echo "$port $G" > $state.port
 
 	nft -f - <<EOF
 table inet alphawrt_hb
@@ -80,23 +147,36 @@ table inet alphawrt_hb {
 		type nat hook postrouting priority srcnat; policy accept;
 		oifname "$dev" ip saddr != $P snat ip to $P
 	}
+	chain mgmt_in {
+		type filter hook prerouting priority mangle; policy accept;
+		iifname "$port" fib daddr type local ct state new ct mark set 0x8a
+	}
+	chain mgmt_out {
+		type route hook output priority mangle; policy accept;
+		ct mark 0x8a meta mark set 0x8a
+	}
 }
 EOF
 	# the range's own netmask makes dnsmasq serve it from the G/32 on the port
-	for d in /tmp/dnsmasq*.d; do
-		[ -d "$d" ] || continue
-		{
-			echo "dhcp-range=set:halfbridge,$P,$P,$mask,10m"
-			echo "dhcp-option=tag:halfbridge,option:mtu,1492"
-			[ -n "$dns" ] && echo "dhcp-option=tag:halfbridge,option:dns-server,$(echo $dns | tr ' ' ,)"
-		} > "$d/$conf"
-	done
-	/etc/init.d/dnsmasq restart
+	halfbridge_dhcp
 
 	if [ -n "$old" ] && [ "$old" != "$P" ]; then
 		logger -t alphawrt-halfbridge "address changed $old -> $P: restarting $port"
 		ip link set "$port" down; sleep 3; ip link set "$port" up
+		# taking the port down drops its routes: without this one the box
+		# proxy-ARPs for P and the router declines the address
+		ip route replace "$P/32" dev "$port"
+		ip route replace default via "$P" dev "$port" onlink table 138
+		ip route replace 192.168.100.0/24 dev "$port" table 138
 	fi
+	;;
+dhcp)
+	[ -s $state ] || exit 0
+	P=$(cat $state)
+	network_get_dnsserver dns wan
+	set -- $(halfbridge_net "$P")
+	mask=$2
+	halfbridge_dhcp
 	;;
 ifdown)
 	halfbridge_stop

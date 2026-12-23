@@ -3,14 +3,20 @@
 		"description": "Grant access to the AlphaWRT Simple UI (/)",
 		"read": {
 			"ubus": {
+				"luci": [
+					"getTimezones"
+				],
 				"alphawrt": [
 					"banks",
 					"wan_mode",
 					"presets",
 					"stock_identity",
+					"stock_wan",
 					"pon_info",
 					"line",
-					"cpu"
+					"cpu",
+					"tether",
+					"hb_clients"
 				],
 				"iwinfo": [
 					"assoclist",
@@ -32,16 +38,6 @@
 				"network.wireless": [
 					"status"
 				],
-				"omci.agent": [
-					"status"
-				],
-				"xpon.agent": [
-					"ploam",
-					"hw_status",
-					"telemetry",
-					"status",
-					"omci_status"
-				],
 				"system": [
 					"board",
 					"info"
@@ -58,7 +54,16 @@
 				"alphawrt-synproxy": [
 					"status"
 				],
+				"alphawrt-antitether": [
+					"status"
+				],
+				"alphawrt.mesh": [
+					"status",
+					"fw_targets",
+					"fw_status"
+				],
 				"alphawrt.fibre": [
+					"status",
 					"topology"
 				],
 				"alphawrt-pihole": [
@@ -72,6 +77,16 @@
 				],
 				"tailscale": [
 					"get_status"
+				],
+				"alphawrt.cwmp": [
+					"status"
+				],
+				"network.interface.tr069": [
+					"status"
+				],
+				"alphawrt.traffic": [
+					"history",
+					"now"
 				]
 			},
 			"uci": [
@@ -85,7 +100,8 @@
 				"system",
 				"omci",
 				"xpon",
-				"pihole"
+				"pihole",
+				"cwmp"
 			],
 			"cgi-io": [
 				"backup"
@@ -150,7 +166,8 @@
 				"alphawrt": [
 					"set_bank",
 					"set_wan_mode",
-					"set_identity"
+					"set_identity",
+					"hb_apply"
 				],
 				"alphawrt.wifi": [
 					"guest_setup"
@@ -162,6 +179,18 @@
 				],
 				"alphawrt-synproxy": [
 					"set"
+				],
+				"alphawrt-antitether": [
+					"set",
+					"clear"
+				],
+				"alphawrt.mesh": [
+					"approve",
+					"forget",
+					"set",
+					"pair",
+					"speedtest",
+					"fw_offer"
 				],
 				"alphawrt-pihole": [
 					"set",
@@ -188,7 +217,8 @@
 				"system",
 				"network",
 				"alphawrt",
-				"pihole"
+				"pihole",
+				"cwmp"
 			]
 		}
 	}

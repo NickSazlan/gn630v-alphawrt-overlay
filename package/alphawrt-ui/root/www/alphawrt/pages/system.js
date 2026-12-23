@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Copyright (C) 2026 Razman Zaidi
 /*
  * System: the box, admin password, firmware update, the two flash banks,
  * backup and restore, restart. The firmware and backup steps are the same
@@ -5,8 +7,8 @@
  * and restores run only through /usr/libexec/alphawrt-ui/flash, never with
  * --force (issue 0005).
  */
-import { h, icon, rows, card, field, toggle, modal, busy, toast, redraw, fmtTime } from '../lib/ui.js';
-import { call, maybe, upload, sessionId } from '../lib/rpc.js';
+import { h, icon, rows, card, field, toggle, modal, busy, toast, redraw, fmtTime, MODES } from '../lib/ui.js';
+import { call, maybe, uci, upload, sessionId } from '../lib/rpc.js';
 import { awaitReconnect } from '../lib/apply.js';
 import { usage } from '../lib/stats.js';
 
@@ -44,8 +46,16 @@ export default {
 	title: 'System',
 
 	async render(main) {
-		const [ board, banks ] = await Promise.all([ maybe('system', 'board'), maybe('alphawrt', 'banks') ]);
-		const u = usage([ [ 'Firmware', board.release?.description?.replace(/ r\d+.*$/, '') || '—' ], [ 'Model', board.model || '—' ] ]);
+		const [ board, banks ] = await Promise.all([ maybe('system', 'board'), maybe('alphawrt', 'banks'), uci.load('network') ]);
+		const mode = uci.get('alphawrt', 'setup', 'mode') || 'combo';
+		const u = usage([
+			[ 'Mode', MODES[mode] || mode ],
+			[ 'Firmware', board.release?.description?.replace(/ r\d+.*$/, '') || '—' ],
+			[ 'Model', board.model || '—' ],
+			banks.running && [ 'Running from', `Bank ${banks.running.toUpperCase()}` ],
+			mode == 'bridge' ? [ 'Manage this box at', uci.get('network', 'gnmgmt', 'ipaddr') || '192.168.100.1' ]
+				: mode != 'ap' && [ 'Box address', String(uci.get('network', 'lan', 'ipaddr') || '—').split('/')[0] ]
+		].filter(Boolean));
 
 		main.append(h('h1', { class: 'text-2xl font-bold' }, 'System'),
 			h('div', { class: 'grid gap-4 lg:grid-cols-2 items-start' },
@@ -78,6 +88,44 @@ export default {
 			h('div', { class: 'card-actions justify-end mt-3' }, h('button', { class: 'btn btn-primary btn-sm', onclick: go }, 'Change password'))));
 	},
 
+	/* the access points fetch and check the offered file, then install it; true: go on with this box */
+	async updateAps() {
+		const sleep = ms => new Promise(r => setTimeout(r, ms));
+		const STATE = { waiting: 'waiting', downloading: 'downloading', ready: 'ready', failed: 'failed', installing: 'installing' };
+		const r = await call('alphawrt.mesh', 'fw_offer', {}).catch(e => ({ error: e.message }));
+		if (!r.ok) return modal('The access points can’t be updated', h('p', { class: 'text-sm' }, `${r.error || 'Offering the firmware failed'}. Update this box anyway?`),
+			[ [ 'Cancel', 'btn-ghost', false ], [ 'Update this box', 'btn-warning', true ] ]);
+		const b = busy('Sending the firmware to the access points', 'Starting…');
+		let st = { aps: [] };
+		for (let t = 0; t < 300; t += 3) {
+			st = await call('alphawrt.mesh', 'fw_status', {}).catch(() => st);
+			b.text(st.aps.map(a => `${a.name || 'Access point'}: ${STATE[a.state] || a.state}`).join(' · ') || 'Waiting…');
+			if (st.aps.length && st.aps.every(a => a.state == 'ready' || a.state == 'failed')) break;
+			await sleep(3000);
+		}
+		b.close();
+		const ready = st.aps.filter(a => a.state == 'ready'), bad = st.aps.filter(a => a.state != 'ready');
+		if (bad.length && !await modal(ready.length ? 'Some access points can’t be updated' : 'The access points can’t be updated',
+			h('div', { class: 'text-sm space-y-2' }, h('ul', { class: 'list-disc ml-5' }, bad.map(a => h('li', {}, `${a.name || 'Access point'}: ${a.error || STATE[a.state] || a.state}`))),
+				h('p', {}, ready.length ? 'The others are ready. Go on? The ones listed keep their firmware; update them on their own System page.' : 'Update this box anyway? Update them on their own System page later.')),
+			[ [ 'Cancel', 'btn-ghost', false ], [ 'Go on', 'btn-warning', true ] ])) {
+			await call('alphawrt.mesh', 'fw_offer', { cancel: true }).catch(() => {});
+			return false;
+		}
+		if (!ready.length) return true;
+		await call('alphawrt.mesh', 'fw_offer', { go: true }).catch(() => {});
+		const w = busy('The access points are installing', 'This box starts its own update in a moment.');
+		/* each AP checks in every 10 s; wait until they all started (or went quiet) */
+		for (let t = 0; t < 40; t += 3) {
+			st = await call('alphawrt.mesh', 'fw_status', {}).catch(() => st);
+			if (st.aps.filter(a => ready.some(x => x.id == a.id)).every(a => a.state == 'installing' || !a.online)) break;
+			await sleep(3000);
+		}
+		await sleep(5000);
+		w.close();
+		return true;
+	},
+
 	firmware(banks) {
 		const go = async () => {
 			const file = await pickFile('.bin,.itb,.img');
@@ -96,19 +144,26 @@ export default {
 			if (!valid.valid || test.code != 0) {
 				await call('file', 'remove', { path: FW }).catch(() => {});
 				return modal('This firmware can’t be installed', h('div', { class: 'space-y-2 text-sm' },
-					h('p', {}, 'It isn’t a sysupgrade image for the Skyworth GN630V. Use the file named …gn630v…sysupgrade.bin from the AlphaWRT release.'),
+					h('p', {}, 'It isn’t an image for this box. Use the …tclinux-factory.bin file made for your model (an older …sysupgrade.bin works too).'),
 					test.stderr && h('pre', { class: 'text-xs whitespace-pre-wrap opacity-70' }, test.stderr)));
 			}
 
 			const keep = toggle('Keep my settings', valid.allow_backup !== false, 'Internet login, Wi-Fi, passwords and fibre identity stay as they are.');
 			if (valid.allow_backup === false) keep.input.disabled = true;
+			/* mesh access points of this model take the same file first (alphawrt.mesh fw_offer) */
+			const tg = (await maybe('alphawrt.mesh', 'fw_targets', {}, {})).aps || [];
+			const aps = tg.length && toggle(`Update the ${tg.length == 1 ? 'access point' : `${tg.length} access points`} too`, true,
+				`${tg.map(a => a.name || 'Access point').join(', ')} ${tg.length == 1 ? 'gets' : 'get'} this file from this box, ${tg.length == 1 ? 'checks' : 'check'} it and ${tg.length == 1 ? 'installs' : 'install'} it first, keeping ${tg.length == 1 ? 'its' : 'their'} settings. About 2 minutes more.`);
+			if (aps) keep.input.addEventListener('change', () => { aps.input.disabled = !keep.input.checked; if (!keep.input.checked) aps.input.checked = false; });
 			const ok = await modal('Install this firmware?', h('div', { class: 'space-y-3 text-sm' },
 				rows([ [ 'File', file.name ], [ 'Size', mb(up.size || file.size) ], up.sha256sum && [ 'SHA256', h('span', { class: 'font-mono text-xs break-all' }, up.sha256sum) ] ]),
 				h('p', {}, `It replaces the AlphaWRT in bank ${(banks.running || '?').toUpperCase()}. The other bank stays as it is.`),
-				keep,
+				keep, aps || '',
 				h('div', { role: 'alert', class: 'alert alert-soft alert-warning' }, icon('warn'), 'Don’t switch the box off while it installs (about 3 minutes).')),
 				[ [ 'Cancel', 'btn-ghost', false ], [ 'Install', 'btn-warning', true ] ]);
 			if (!ok) return call('file', 'remove', { path: FW }).catch(() => {});
+			if (aps && aps.input.checked && keep.input.checked && !await this.updateAps())
+				return call('file', 'remove', { path: FW }).catch(() => {});
 
 			const w = busy('Installing the firmware', 'Don’t switch the box off. This page comes back by itself when it’s done.');
 			/* sysupgrade never answers: the box goes down while it runs */

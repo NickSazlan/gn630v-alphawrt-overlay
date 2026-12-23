@@ -1,12 +1,9 @@
-## What this changes
+## What changed
+- 
 
-<!-- One or two sentences. Link the issue: Fixes #123 -->
+## Hardware / tests run
+- Model & build tested on (or "compile / syntax check only"):
+- Checks run (`package/alphawrt-ui/ui/build.sh --check`, `node --check`, `sh -n`, live board run):
 
-## How it was tested
-
-<!-- Hardware, version, commands run. -->
-
-## Checklist
-
-- [ ] Checks pass locally
-- [ ] Docs / CHANGELOG updated if behaviour changed
+## Notes
+- Does this affect GPON / other models (SK-G7220, SR1041Y)?

@@ -18,7 +18,7 @@ index 1fcdf44253c..5acfa33ae26 100644
  
 +			/* 112 MiB of verified-blank flash, after every vendor partition.
 +			 * Used in place of the 10 MiB per-bank data partition so the
-+			 * overlay is not cramped: see patches/0020. */
++			 * overlay is not cramped: see patches/0023. */
 +			partition@6dc0000 {
 +				label = "alphawrt_extra";
 +				reg = <0x06dc0000 0x07000000>;
