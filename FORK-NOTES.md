@@ -10,7 +10,7 @@ Read [docs/RECOVERY.md](docs/RECOVERY.md) before flashing anything.
 | Change | Where |
 |---|---|
 | 112 MiB overlay partition (`alphawrt_extra` at `0x06dc0000`) shared by both banks | `patches/0023-gn630v-enlarge-overlay.patch` |
-| USB-A port enabled (`&usb0` status okay; xHCI/PHY already in kernel) + USB storage (usb-storage/UAS) and exFAT/VFAT/NTFS3 filesystem kmods | `patches/0024-gn630v-enable-usb.patch`, `config/gn630v.config` |
+| USB-A port enabled (`&usb0` status okay; xHCI/PHY already in kernel) + USB storage (usb-storage/UAS), exFAT/VFAT/NTFS3 filesystem kmods, and USB tethering drivers (usbnet, RNDIS, CDC-NCM, CDC-ether, ipheth) | `patches/0024-gn630v-enable-usb.patch`, `config/gn630v.config` |
 | Pi-hole gravity database on flash (`/etc/pihole/gravity.db`) instead of a RAM copy | `package/alphawrt-pihole/root/usr/local/bin/pihole` |
 | Persistence across sysupgrade for homelab extras and data | `package/alphawrt-pihole/root/lib/upgrade/keep.d/gn630v-homelab` |
 | One-time install helper for the extras (haproxy + ACME) | `tools/install-homelab-extras.sh` |
@@ -28,7 +28,7 @@ Read [docs/RECOVERY.md](docs/RECOVERY.md) before flashing anything.
 
 ## Flash budget
 
-The 0.7.0 squashfs rootfs keeps the upstream package set plus the USB/storage kmods. The homelab
+The 0.7.0 squashfs rootfs keeps the upstream package set plus the USB/storage/tethering kmods. The homelab
 extras (`haproxy`, `acme-acmesh`, `acme-acmesh-dnsapi`, `acme-common`) stay in the enlarged overlay
 and are preserved across sysupgrade by `gn630v-homelab` in `keep.d`.
 
@@ -72,7 +72,9 @@ alphawrt-bootbank               # bank a still stock, bank b AlphaWRT
 
 `patches/0024-gn630v-enable-usb.patch` sets `&usb0 { status = "okay"; }`; the config adds
 `kmod-usb-storage`, `kmod-usb-storage-uas`, `kmod-fs-exfat`, `kmod-fs-vfat`, `kmod-fs-ntfs3` and
-the NLS modules. ext4 is built in.
+the NLS modules. ext4 is built in. It also adds `kmod-usb-net`, `kmod-usb-net-rndis`,
+`kmod-usb-net-cdc-ncm`, `kmod-usb-net-cdc-ether` and `kmod-usb-net-ipheth` so the Mobile page
+supports Android (RNDIS/NCM) and iPhone (ipheth) USB tethering as a backup WAN.
 
 ## Rollback
 

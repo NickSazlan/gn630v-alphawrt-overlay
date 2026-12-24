@@ -61,6 +61,11 @@ def test_usb_patch_and_kmods():
         "kmod-nls-cp437",
         "kmod-nls-iso8859-1",
         "kmod-nls-utf8",
+        "kmod-usb-net",
+        "kmod-usb-net-rndis",
+        "kmod-usb-net-cdc-ncm",
+        "kmod-usb-net-cdc-ether",
+        "kmod-usb-net-ipheth",
     ):
         assert f"CONFIG_PACKAGE_{pkg}=y" in cfg
 
